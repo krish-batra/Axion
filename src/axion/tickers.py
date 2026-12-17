@@ -1,0 +1,55 @@
+"""Look up stock tickers for company names using a fixed table. Never guesses."""
+
+# Keys are lowercase so the lookup can ignore capitalization.
+TICKERS = {
+    "adobe": "ADBE",
+    "alphabet": "GOOGL",
+    "google": "GOOGL",
+    "amazon": "AMZN",
+    "amd": "AMD",
+    "advanced micro devices": "AMD",
+    "apple": "AAPL",
+    "bank of america": "BAC",
+    "berkshire hathaway": "BRK.B",
+    "boeing": "BA",
+    "broadcom": "AVGO",
+    "chevron": "CVX",
+    "cisco": "CSCO",
+    "coca-cola": "KO",
+    "costco": "COST",
+    "disney": "DIS",
+    "walt disney": "DIS",
+    "eli lilly": "LLY",
+    "exxon": "XOM",
+    "exxon mobil": "XOM",
+    "exxonmobil": "XOM",
+    "goldman sachs": "GS",
+    "home depot": "HD",
+    "intel": "INTC",
+    "johnson & johnson": "JNJ",
+    "j&j": "JNJ",
+    "jpmorgan": "JPM",
+    "jpmorgan chase": "JPM",
+    "mastercard": "MA",
+    "mcdonald's": "MCD",
+    "meta": "META",
+    "facebook": "META",
+    "microsoft": "MSFT",
+    "netflix": "NFLX",
+    "nike": "NKE",
+    "nvidia": "NVDA",
+    "oracle": "ORCL",
+    "pepsico": "PEP",
+    "pfizer": "PFE",
+    "procter & gamble": "PG",
+    "p&g": "PG",
+    "salesforce": "CRM",
+    "tesla": "TSLA",
+    "visa": "V",
+    "walmart": "WMT",
+}
+
+
+def resolve(company: str) -> str | None:
+    """Return the ticker for a company name, or None if it isn't in the table."""
+    return TICKERS.get(company.strip().lower())

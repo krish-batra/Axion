@@ -7,6 +7,8 @@ from typing import Literal
 import ollama
 from pydantic import BaseModel
 
+from axion.tickers import resolve
+
 MODEL = "qwen3:4b"
 
 
@@ -14,24 +16,31 @@ class NewsFacts(BaseModel):
     event_type: Literal[
         "monetary_policy", "earnings", "geopolitical", "macro_data", "other"
     ]
-    tickers: list[str]
-    sentiment: Literal["positive", "negative", "neutral"]
+    companies: list[str]  # names as written in the headline
+    tone: Literal["positive", "negative", "neutral", "mixed"]  # of the wording only
     is_fact: bool  # False if the headline is rumor or speculation
+    evidence: str  # exact quote from the headline
 
 
 SYSTEM_PROMPT = f"""You extract structured facts from one news headline.
 Use only what the headline says. Do not predict prices or give advice.
 
 - event_type: the category that fits best.
-- tickers: stock ticker symbols of companies named in the headline. Use [] if none.
-- sentiment: the tone of the news itself.
+- companies: names of companies in the headline, exactly as written. Do not
+  convert them to ticker symbols. Use [] if none.
+- tone: the tone of the wording only, not the likely effect on any market or
+  stock. Use "mixed" if the wording is clearly both positive and negative.
+  If the tone is unclear or you are unsure, use "neutral".
 - is_fact: true if reported as having happened, false if rumor or speculation.
+- evidence: an exact quote copied from the headline that supports your answers.
+  Do not change, add, or skip any words.
 
 Reply only with JSON matching this schema:
 {json.dumps(NewsFacts.model_json_schema())}"""
 
 
 def extract(headline: str) -> NewsFacts:
+    """Extract facts. Raises ValueError if the reply is invalid or misquotes."""
     response = ollama.chat(
         model=MODEL,
         messages=[
@@ -42,7 +51,11 @@ def extract(headline: str) -> NewsFacts:
         think=False,
         options={"temperature": 0},
     )
-    return NewsFacts.model_validate_json(response.message.content)
+    facts = NewsFacts.model_validate_json(response.message.content)
+    # An empty string counts as a substring of anything, so reject blanks too.
+    if not facts.evidence.strip() or facts.evidence not in headline:
+        raise ValueError(f"Evidence is not a quote from the headline: {facts!r}")
+    return facts
 
 
 if __name__ == "__main__":
@@ -50,11 +63,17 @@ if __name__ == "__main__":
         "Federal Reserve cuts interest rates by 25 basis points",
         "Apple reports record quarterly revenue, beating estimates",
         "Microsoft rumored to be in talks to acquire a chip startup",
+        "Amazon said to be weighing bid for struggling retailer, sources say",
+        "Google wins court appeal while Meta faces record fine in EU privacy case",
+        "Oil prices jump as Middle East tensions escalate",
     ]
     for sample in samples:
-        start = time.perf_counter()
-        facts = extract(sample)
-        seconds = time.perf_counter() - start
         print(sample)
-        print(f"  {facts}")
-        print(f"  {seconds:.1f} seconds")
+        start = time.perf_counter()
+        try:
+            facts = extract(sample)
+            print(f"  {facts}")
+            print(f"  tickers: {[resolve(name) for name in facts.companies]}")
+        except ValueError as error:
+            print(f"  REJECTED: {error}")
+        print(f"  {time.perf_counter() - start:.1f} seconds")

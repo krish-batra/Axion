@@ -8,11 +8,13 @@ from pydantic import ValidationError
 
 from axion.extract import MODEL, NewsFacts, extract
 
+HEADLINE = "Apple beats estimates"
 GOOD_REPLY = """{
     "event_type": "earnings",
-    "tickers": ["AAPL"],
-    "sentiment": "positive",
-    "is_fact": true
+    "companies": ["Apple"],
+    "tone": "positive",
+    "is_fact": true,
+    "evidence": "beats estimates"
 }"""
 
 
@@ -27,15 +29,19 @@ def mock_ollama(monkeypatch, reply: str) -> Mock:
 def test_returns_validated_facts(monkeypatch):
     mock_ollama(monkeypatch, GOOD_REPLY)
 
-    assert extract("Apple beats estimates") == NewsFacts(
-        event_type="earnings", tickers=["AAPL"], sentiment="positive", is_fact=True
+    assert extract(HEADLINE) == NewsFacts(
+        event_type="earnings",
+        companies=["Apple"],
+        tone="positive",
+        is_fact=True,
+        evidence="beats estimates",
     )
 
 
 def test_calls_model_with_expected_settings(monkeypatch):
     fake_chat = mock_ollama(monkeypatch, GOOD_REPLY)
 
-    extract("Apple beats estimates")
+    extract(HEADLINE)
 
     sent = fake_chat.call_args.kwargs
     assert sent["model"] == MODEL
@@ -44,7 +50,7 @@ def test_calls_model_with_expected_settings(monkeypatch):
     assert sent["options"] == {"temperature": 0}
     system, user = sent["messages"]
     assert "monetary_policy" in system["content"]  # the schema is in the prompt
-    assert user["content"] == "Apple beats estimates"
+    assert user["content"] == HEADLINE
 
 
 @pytest.mark.parametrize(
@@ -59,4 +65,20 @@ def test_rejects_bad_replies(monkeypatch, bad_reply):
     mock_ollama(monkeypatch, bad_reply)
 
     with pytest.raises(ValidationError):
-        extract("Apple beats estimates")
+        extract(HEADLINE)
+
+
+@pytest.mark.parametrize(
+    "bad_quote",
+    [
+        "beats all estimates",  # a word was added
+        "Beats estimates",  # capitalization was changed
+        "",  # no quote at all
+        " ",  # blank quote
+    ],
+)
+def test_rejects_evidence_not_in_headline(monkeypatch, bad_quote):
+    mock_ollama(monkeypatch, GOOD_REPLY.replace("beats estimates", bad_quote))
+
+    with pytest.raises(ValueError, match="not a quote"):
+        extract(HEADLINE)
