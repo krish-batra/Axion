@@ -1,9 +1,11 @@
 """Tests for axion.evaluate. The extractor is faked, so no model is needed."""
 
+import json
+
 import pytest
 
 from axion import evaluate
-from axion.extract import NewsFacts
+from axion.extract import MODEL, NewsFacts
 
 HEADER = "split,headline,event_type,companies,tone,is_fact\n"
 APPLE = "dev,Apple beats estimates,earnings,Apple,positive,TRUE\n"
@@ -15,6 +17,10 @@ def labels_file(tmp_path, monkeypatch):
     """Return a function that writes rows to a temporary labels file."""
     path = tmp_path / "headlines.csv"
     monkeypatch.setattr(evaluate, "LABELS_PATH", path)
+    monkeypatch.setattr(evaluate, "RESULTS_DIR", tmp_path / "eval")
+    monkeypatch.setattr(
+        evaluate, "run_git", lambda *args: "abc123" if args[0] == "rev-parse" else ""
+    )
 
     def write(rows: str):
         path.write_text(HEADER + rows, encoding="utf-8-sig")
@@ -69,7 +75,10 @@ def test_counts_correct_fields(labels_file, monkeypatch):
     monkeypatch.setattr(evaluate, "extract", fake_extract)
     labels = evaluate.load_labels(labels_file(APPLE + MERGER))
 
-    assert evaluate.evaluate(labels, show_mistakes=False) == {
+    correct, seconds = evaluate.evaluate(labels, show_mistakes=False)
+
+    assert len(seconds) == 2
+    assert correct == {
         "event_type": 2,
         "companies": 2,  # right even though the order differs
         "tone": 1,
@@ -85,7 +94,8 @@ def test_rejected_reply_counts_as_all_wrong(labels_file, monkeypatch):
     monkeypatch.setattr(evaluate, "extract", reject)
     labels = evaluate.load_labels(labels_file(APPLE))
 
-    assert set(evaluate.evaluate(labels, show_mistakes=False).values()) == {0}
+    correct, _ = evaluate.evaluate(labels, show_mistakes=False)
+    assert set(correct.values()) == {0}
 
 
 def test_defaults_to_dev(labels_file, monkeypatch, capsys):
@@ -112,3 +122,41 @@ def test_test_split_hides_mistakes(labels_file, monkeypatch, capsys):
     assert "Results on test" in output
     assert "0/1" in output  # the tone was wrong
     assert "Intel and AMD" not in output
+
+
+def test_saves_run(labels_file, monkeypatch, tmp_path):
+    labels_file(APPLE + MERGER)
+    monkeypatch.setattr(evaluate, "extract", fake_extract)
+    monkeypatch.setattr("sys.argv", ["evaluate", "--split", "test"])
+
+    evaluate.main()
+
+    [path] = (tmp_path / "eval").glob("*.json")
+    run = json.loads(path.read_text(encoding="utf-8"))
+    assert run["timestamp"] == path.stem
+    assert run["git_commit"] == "abc123"
+    assert run["uncommitted_changes"] is False
+    assert run["model"] == MODEL
+    assert run["split"] == "test"
+    assert run["headlines"] == 1
+    assert run["scores"] == {
+        "event_type": 1.0,
+        "companies": 1.0,
+        "tone": 0.0,
+        "is_fact": 1.0,
+        "all fields": 0.0,
+    }
+    assert len(run["seconds_per_headline"]) == 1
+
+
+def test_no_headlines_saves_nothing(labels_file, monkeypatch, tmp_path):
+    labels_file(APPLE)
+    monkeypatch.setattr("sys.argv", ["evaluate", "--split", "test"])
+
+    evaluate.main()
+
+    assert not (tmp_path / "eval").exists()
+
+
+def test_run_git_reads_this_repo():
+    assert len(evaluate.run_git("rev-parse", "HEAD")) == 40

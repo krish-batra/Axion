@@ -47,3 +47,11 @@ In Excel, save as "CSV UTF-8 (Comma delimited)".
   while changing the prompt.
 - `uv run python -m axion.evaluate --split test` scores `test` and shows totals
   only. Use it rarely, to confirm a change that already helped on `dev`.
+
+Each run is saved to `data/eval/<timestamp>.json` (UTC time) with the git commit,
+model, split, scores, and timings. Commit prompt and label changes before a run
+you want to compare later. Otherwise `uncommitted_changes` is `true`, and the
+commit doesn't tell you exactly what was tested.
+
+Only compare runs that used the same labels. Adding headlines changes the scores
+even if the model and prompt stay the same.
