@@ -18,6 +18,14 @@ Never break these. If a request seems to need it, stop and ask first.
    what was known at that moment. Filter on when the data became *available*, not
    the period it describes: Q1 earnings published on 30 April are invisible to a
    read with an `as_of` of 15 April.
+   - Compare `as_of` against the publication timestamp. Ingestion time is for
+     auditing.
+   - If a source's publication timestamp is missing or untrustworthy, use the
+     later of publication and ingestion time. For backfilled data, add a
+     conservative availability lag (e.g. economic releases available from the
+     official release time, filings from the SEC acceptance time).
+   - Store a revised figure as a new record with its own publication timestamp.
+     Never overwrite the original.
 4. **No secrets in code or commits.** API keys live in `.env` (ignored by git) and
    are loaded with `pydantic-settings`. Never hardcode, print, or log them.
 5. **Timestamps and source on everything.** Every stored record keeps source,
