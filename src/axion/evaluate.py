@@ -10,13 +10,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+import ollama
 from pydantic import BaseModel, ValidationError
 
 from axion.extract import MODEL, EventType, Tone, extract, mentions
 
 REPO = Path(__file__).parents[2]
 LABELS_PATH = REPO / "evals" / "headlines.csv"
-RESULTS_DIR = REPO / "data" / "eval"
+RESULTS_DIR = REPO / "evals" / "runs"
 FIELDS = ["event_type", "companies", "tone", "is_fact"]
 
 
@@ -103,6 +104,19 @@ def run_git(*args: str) -> str:
     return result.stdout.strip()
 
 
+def has_uncommitted_changes() -> bool:
+    """Check for uncommitted edits, ignoring saved runs, which don't affect scores."""
+    return run_git("status", "--porcelain", "--", ".", ":(exclude)evals/runs") != ""
+
+
+def model_digest() -> str:
+    """Return the ID of the exact model version Ollama has downloaded."""
+    for model in ollama.list().models:
+        if model.model == MODEL:
+            return model.digest
+    raise ValueError(f"{MODEL} is not downloaded. Run: ollama pull {MODEL}")
+
+
 def describe_run(split: str) -> dict:
     """Record what is about to be tested: when, which code, and which model."""
     return {
@@ -110,8 +124,10 @@ def describe_run(split: str) -> dict:
         "git_commit": run_git("rev-parse", "HEAD"),
         # True means files had unsaved-to-git edits, so the commit alone
         # doesn't identify the exact prompt or labels that were used.
-        "uncommitted_changes": run_git("status", "--porcelain") != "",
+        "uncommitted_changes": has_uncommitted_changes(),
         "model": MODEL,
+        # The name can point to a newer download later; the digest can't.
+        "model_digest": model_digest(),
         "split": split,
     }
 

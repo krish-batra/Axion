@@ -1,7 +1,9 @@
 """Tests for axion.evaluate. The extractor is faked, so no model is needed."""
 
 import json
+import subprocess
 
+import ollama
 import pytest
 
 from axion import evaluate
@@ -12,12 +14,18 @@ APPLE = "dev,Apple beats estimates,earnings,Apple,positive,TRUE\n"
 MERGER = "test,Intel and AMD to merge,corporate_action,AMD; Intel,neutral,false\n"
 
 
+def fake_model_list(*names: str) -> ollama.ListResponse:
+    models = [{"model": name, "digest": f"digest-of-{name}"} for name in names]
+    return ollama.ListResponse(models=models)
+
+
 @pytest.fixture
 def labels_file(tmp_path, monkeypatch):
     """Return a function that writes rows to a temporary labels file."""
     path = tmp_path / "headlines.csv"
     monkeypatch.setattr(evaluate, "LABELS_PATH", path)
-    monkeypatch.setattr(evaluate, "RESULTS_DIR", tmp_path / "eval")
+    monkeypatch.setattr(evaluate, "RESULTS_DIR", tmp_path / "runs")
+    monkeypatch.setattr(ollama, "list", lambda: fake_model_list("other:1b", MODEL))
     monkeypatch.setattr(
         evaluate, "run_git", lambda *args: "abc123" if args[0] == "rev-parse" else ""
     )
@@ -131,12 +139,13 @@ def test_saves_run(labels_file, monkeypatch, tmp_path):
 
     evaluate.main()
 
-    [path] = (tmp_path / "eval").glob("*.json")
+    [path] = (tmp_path / "runs").glob("*.json")
     run = json.loads(path.read_text(encoding="utf-8"))
     assert run["timestamp"] == path.stem
     assert run["git_commit"] == "abc123"
     assert run["uncommitted_changes"] is False
     assert run["model"] == MODEL
+    assert run["model_digest"] == f"digest-of-{MODEL}"
     assert run["split"] == "test"
     assert run["headlines"] == 1
     assert run["scores"] == {
@@ -155,8 +164,28 @@ def test_no_headlines_saves_nothing(labels_file, monkeypatch, tmp_path):
 
     evaluate.main()
 
-    assert not (tmp_path / "eval").exists()
+    assert not (tmp_path / "runs").exists()
 
 
 def test_run_git_reads_this_repo():
     assert len(evaluate.run_git("rev-parse", "HEAD")) == 40
+
+
+def test_missing_model_is_a_clear_error(monkeypatch):
+    monkeypatch.setattr(ollama, "list", lambda: fake_model_list("other:1b"))
+
+    with pytest.raises(ValueError, match="ollama pull"):
+        evaluate.model_digest()
+
+
+def test_saved_runs_do_not_count_as_uncommitted_changes(monkeypatch, tmp_path):
+    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
+    monkeypatch.setattr(evaluate, "REPO", tmp_path)
+    runs = tmp_path / "evals" / "runs"
+    runs.mkdir(parents=True)
+
+    (runs / "1.json").write_text("{}")
+    assert evaluate.has_uncommitted_changes() is False
+
+    (tmp_path / "evals" / "headlines.csv").write_text("new label")
+    assert evaluate.has_uncommitted_changes() is True
