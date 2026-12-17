@@ -82,3 +82,27 @@ def test_rejects_evidence_not_in_headline(monkeypatch, bad_quote):
 
     with pytest.raises(ValueError, match="not a quote"):
         extract(HEADLINE)
+
+
+@pytest.mark.parametrize(
+    "bad_company",
+    [
+        "Microsoft",  # not mentioned at all
+        "Apple Inc.",  # not as written
+        "AAPL",  # a ticker instead of the name
+        "",  # blank name
+    ],
+)
+def test_rejects_company_not_in_headline(monkeypatch, bad_company):
+    reply = GOOD_REPLY.replace('["Apple"]', f'["Apple", "{bad_company}"]')
+    mock_ollama(monkeypatch, reply)
+
+    with pytest.raises(ValueError, match="Company is not in the headline"):
+        extract(HEADLINE)
+
+
+@pytest.mark.parametrize("event_type", ["corporate_action", "commodities"])
+def test_accepts_new_event_types(monkeypatch, event_type):
+    mock_ollama(monkeypatch, GOOD_REPLY.replace("earnings", event_type))
+
+    assert extract(HEADLINE).event_type == event_type

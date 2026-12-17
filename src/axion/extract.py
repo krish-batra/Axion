@@ -14,7 +14,13 @@ MODEL = "qwen3:4b"
 
 class NewsFacts(BaseModel):
     event_type: Literal[
-        "monetary_policy", "earnings", "geopolitical", "macro_data", "other"
+        "monetary_policy",
+        "earnings",
+        "corporate_action",
+        "commodities",
+        "geopolitical",
+        "macro_data",
+        "other",
     ]
     companies: list[str]  # names as written in the headline
     tone: Literal["positive", "negative", "neutral", "mixed"]  # of the wording only
@@ -25,7 +31,12 @@ class NewsFacts(BaseModel):
 SYSTEM_PROMPT = f"""You extract structured facts from one news headline.
 Use only what the headline says. Do not predict prices or give advice.
 
-- event_type: the category that fits best.
+- event_type: the category that fits the main event best.
+  Use "corporate_action" for mergers, acquisitions, buybacks, and stock splits,
+  including rumored ones. Use "commodities" for news about the price or supply
+  of oil, gas, metals, or crops, even if the cause is geopolitical.
+  Use "other" for court cases, fines, regulation, and anything else that does
+  not fit.
 - companies: names of companies in the headline, exactly as written. Do not
   convert them to ticker symbols. Use [] if none.
 - tone: the tone of the wording only, not the likely effect on any market or
@@ -40,7 +51,7 @@ Reply only with JSON matching this schema:
 
 
 def extract(headline: str) -> NewsFacts:
-    """Extract facts. Raises ValueError if the reply is invalid or misquotes."""
+    """Extract facts. Raises ValueError if the reply is invalid or not in the headline."""
     response = ollama.chat(
         model=MODEL,
         messages=[
@@ -55,6 +66,9 @@ def extract(headline: str) -> NewsFacts:
     # An empty string counts as a substring of anything, so reject blanks too.
     if not facts.evidence.strip() or facts.evidence not in headline:
         raise ValueError(f"Evidence is not a quote from the headline: {facts!r}")
+    for company in facts.companies:
+        if not company.strip() or company not in headline:
+            raise ValueError(f"Company is not in the headline: {company!r}")
     return facts
 
 
