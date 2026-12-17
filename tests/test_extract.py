@@ -6,7 +6,7 @@ import ollama
 import pytest
 from pydantic import ValidationError
 
-from axion.extract import MODEL, NewsFacts, extract
+from axion.extract import MODEL, NewsFacts, extract, mentions
 
 HEADLINE = "Apple beats estimates"
 GOOD_REPLY = """{
@@ -90,6 +90,7 @@ def test_rejects_evidence_not_in_headline(monkeypatch, bad_quote):
         "Microsoft",  # not mentioned at all
         "Apple Inc.",  # not as written
         "AAPL",  # a ticker instead of the name
+        "App",  # only part of a word
         "",  # blank name
     ],
 )
@@ -106,3 +107,19 @@ def test_accepts_new_event_types(monkeypatch, event_type):
     mock_ollama(monkeypatch, GOOD_REPLY.replace("earnings", event_type))
 
     assert extract(HEADLINE).event_type == event_type
+
+
+@pytest.mark.parametrize(
+    ("headline", "company", "expected"),
+    [
+        ("Meta shares rise", "Meta", True),
+        ("Metal prices rise", "Meta", False),
+        ("Apple's profit falls", "Apple", True),
+        ("Yahoo! names new boss", "Yahoo!", True),  # ends in punctuation
+        ("AT&T cuts jobs", "AT&T", True),
+        ("Amazon.com cuts jobs", "Amazon_com", False),
+        ("AmazonXcom cuts jobs", "Amazon.com", False),  # "." is not a wildcard
+    ],
+)
+def test_mentions_matches_whole_words(headline, company, expected):
+    assert mentions(headline, company) is expected

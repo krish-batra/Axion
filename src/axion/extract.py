@@ -1,6 +1,7 @@
 """Turn a news headline into structured facts using the local LLM."""
 
 import json
+import re
 import time
 from typing import Literal
 
@@ -12,18 +13,22 @@ from axion.tickers import resolve
 MODEL = "qwen3:4b"
 
 
+EventType = Literal[
+    "monetary_policy",
+    "earnings",
+    "corporate_action",
+    "commodities",
+    "geopolitical",
+    "macro_data",
+    "other",
+]
+Tone = Literal["positive", "negative", "neutral", "mixed"]
+
+
 class NewsFacts(BaseModel):
-    event_type: Literal[
-        "monetary_policy",
-        "earnings",
-        "corporate_action",
-        "commodities",
-        "geopolitical",
-        "macro_data",
-        "other",
-    ]
+    event_type: EventType
     companies: list[str]  # names as written in the headline
-    tone: Literal["positive", "negative", "neutral", "mixed"]  # of the wording only
+    tone: Tone  # of the wording only
     is_fact: bool  # False if the headline is rumor or speculation
     evidence: str  # exact quote from the headline
 
@@ -50,6 +55,14 @@ Reply only with JSON matching this schema:
 {json.dumps(NewsFacts.model_json_schema())}"""
 
 
+def mentions(headline: str, company: str) -> bool:
+    """Check that the name appears as whole words, so "Meta" isn't in "Metal"."""
+    # (?<!\w) and (?!\w) mean "no letter or digit just before/after". Unlike \b,
+    # they also work for names that end in punctuation, such as "Yahoo!".
+    pattern = rf"(?<!\w){re.escape(company)}(?!\w)"
+    return bool(company.strip()) and re.search(pattern, headline) is not None
+
+
 def extract(headline: str) -> NewsFacts:
     """Extract facts. Raises ValueError if the reply is invalid or not in the headline."""
     response = ollama.chat(
@@ -67,7 +80,7 @@ def extract(headline: str) -> NewsFacts:
     if not facts.evidence.strip() or facts.evidence not in headline:
         raise ValueError(f"Evidence is not a quote from the headline: {facts!r}")
     for company in facts.companies:
-        if not company.strip() or company not in headline:
+        if not mentions(headline, company):
             raise ValueError(f"Company is not in the headline: {company!r}")
     return facts
 
