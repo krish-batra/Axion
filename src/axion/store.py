@@ -65,6 +65,11 @@ CREATE TABLE IF NOT EXISTS news_facts (
     CHECK ((status = 'ok') = (error IS NULL))
 );
 
+-- Added after the table was first created. IF NOT EXISTS makes this safe to
+-- run on both old and new database files; old rows get NULL here.
+ALTER TABLE news_facts ADD COLUMN IF NOT EXISTS is_ma_buyback_split BOOLEAN;
+ALTER TABLE news_facts ADD COLUMN IF NOT EXISTS second_event_type VARCHAR;
+
 CREATE TABLE IF NOT EXISTS prices (
     ticker VARCHAR NOT NULL,
     date DATE NOT NULL,

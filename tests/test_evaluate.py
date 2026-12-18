@@ -41,14 +41,18 @@ def fake_extract(headline: str) -> NewsFacts:
     """Get everything right for Apple, and only the tone wrong for the merger."""
     if headline.startswith("Apple"):
         return NewsFacts(
+            is_ma_buyback_split=False,
             event_type="earnings",
+            second_event_type="other",
             companies=["Apple"],
             tone="positive",
             is_fact=True,
             evidence=headline,
         )
     return NewsFacts(
+        is_ma_buyback_split=True,
         event_type="corporate_action",
+        second_event_type="other",
         companies=["Intel", "AMD"],
         tone="positive",
         is_fact=False,

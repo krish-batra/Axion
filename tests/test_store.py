@@ -197,7 +197,9 @@ def test_naive_as_of_time_is_rejected(con, read):
 # --- facts ---
 
 FACTS = NewsFacts(
+    is_ma_buyback_split=False,
     event_type="earnings",
+    second_event_type="other",
     companies=["Apple"],
     tone="positive",
     is_fact=True,
@@ -375,3 +377,23 @@ def test_runs_as_of_hides_later_runs(con):
 def test_paper_tables_reject_naive_times(con):
     with pytest.raises(ValueError, match="no time zone"):
         store.insert_cash(con, dt.datetime(2026, 1, 1), 1.0, "deposit", None, T)
+
+
+def test_old_database_file_gets_the_new_fact_columns(tmp_path):
+    import duckdb
+
+    path = tmp_path / "old.duckdb"
+    old = duckdb.connect(str(path))
+    # The news_facts table as it was before the two columns were added.
+    old.execute(
+        "CREATE TABLE news_facts (news_id BIGINT, status VARCHAR, error VARCHAR, "
+        "event_type VARCHAR, companies VARCHAR[], tone VARCHAR, is_fact BOOLEAN, "
+        "evidence VARCHAR, model_digest VARCHAR, prompt_commit VARCHAR, "
+        "extracted_at TIMESTAMPTZ)"
+    )
+    old.close()
+
+    con = store.connect(path)
+    columns = {row[0] for row in con.execute("DESCRIBE news_facts").fetchall()}
+    con.close()
+    assert {"is_ma_buyback_split", "second_event_type"} <= columns

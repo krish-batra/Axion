@@ -95,7 +95,9 @@ def add_fact(
         ),
     )
     facts = NewsFacts(
+        is_ma_buyback_split=event_type == "corporate_action",
         event_type=event_type,
+        second_event_type="other",
         companies=companies,
         tone=tone,
         is_fact=is_fact,

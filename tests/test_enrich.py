@@ -34,7 +34,9 @@ def con(tmp_path):
 
 def fake_extract(headline: str) -> NewsFacts:
     return NewsFacts(
+        is_ma_buyback_split=False,
         event_type="other",
+        second_event_type="other",
         companies=[],
         tone="neutral",
         is_fact=True,

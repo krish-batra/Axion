@@ -17,6 +17,9 @@ EventType = Literal[
     "monetary_policy",
     "earnings",
     "corporate_action",
+    "product",
+    "partnership",
+    "legal_regulatory",
     "commodities",
     "geopolitical",
     "macro_data",
@@ -26,7 +29,11 @@ Tone = Literal["positive", "negative", "neutral", "mixed"]
 
 
 class NewsFacts(BaseModel):
+    # Asked first, so the model answers the narrow yes/no question before
+    # choosing a category. Python enforces it afterwards (see apply_ma_rule).
+    is_ma_buyback_split: bool
     event_type: EventType
+    second_event_type: EventType  # the next best category, used as a fallback
     companies: list[str]  # names as written in the headline
     tone: Tone  # of the wording only
     is_fact: bool  # False if the headline is rumor or speculation
@@ -36,13 +43,31 @@ class NewsFacts(BaseModel):
 SYSTEM_PROMPT = f"""You extract structured facts from one news headline.
 Use only what the headline says. Do not predict prices or give advice.
 
-- event_type: the category that fits the main event best.
-  Use "corporate_action" only for mergers, acquisitions, buybacks, and stock
-  splits, including rumored ones. Other news about a company is not a
-  corporate action. Use "commodities" for news about the price or supply
-  of oil, gas, metals, or crops, even if the cause is geopolitical.
-  Use "other" for court cases, fines, regulation, and anything else that does
-  not fit.
+- is_ma_buyback_split: true only if the headline is about a merger, an
+  acquisition, a share buyback, or a stock split, including rumored ones.
+- event_type: the category that fits the main event best:
+  - "monetary_policy": central bank decisions. Example: "Bank of Canada holds
+    rates at 3%".
+  - "earnings": company results and forecasts of them. Example: "Acme's
+    quarterly profit doubles".
+  - "corporate_action": mergers, acquisitions, buybacks, and stock splits only.
+    Example: "Acme to buy rival Globex for $2 billion".
+  - "product": product launches, updates, recalls, and outages. Example:
+    "Acme's cloud service goes down for six hours".
+  - "partnership": deals and collaborations between companies that are not a
+    merger or acquisition. Example: "Acme and Initech team up on battery
+    research".
+  - "legal_regulatory": lawsuits, fines, investigations, regulators, laws, and
+    export rules. Example: "Regulators fine Acme $50 million over data leak".
+  - "commodities": the price or supply of oil, gas, metals, or crops, whatever
+    the cause. Example: "Copper hits two-year high on mine strike".
+  - "geopolitical": wars, sanctions, elections, and relations between
+    countries. Example: "Brazil and Argentina sign trade pact".
+  - "macro_data": economic statistics. Example: "German factory orders fall 3%
+    in October".
+  - "other": anything else, such as stock moves, strategy changes, or
+    management changes. Example: "Acme shares jump 8% in heavy trading".
+- second_event_type: the next best category from the same list.
 - companies: companies named in the headline, exactly as written. Do not
   convert them to ticker symbols. A description is not a name: for "the
   chipmaker raises prices", use []. Use [] if none.
@@ -65,6 +90,17 @@ def mentions(headline: str, company: str) -> bool:
     return bool(company.strip()) and re.search(pattern, headline) is not None
 
 
+def apply_ma_rule(facts: NewsFacts) -> NewsFacts:
+    """A headline that isn't about M&A, a buyback or a split can't be a
+    corporate action. Fall back to the model's second choice, or "other"."""
+    if facts.event_type != "corporate_action" or facts.is_ma_buyback_split:
+        return facts
+    fallback = facts.second_event_type
+    if fallback == "corporate_action":
+        fallback = "other"
+    return facts.model_copy(update={"event_type": fallback})
+
+
 def extract(headline: str) -> NewsFacts:
     """Extract facts. Raises ValueError if the reply is invalid or not in the headline."""
     response = ollama.chat(
@@ -84,7 +120,7 @@ def extract(headline: str) -> NewsFacts:
     for company in facts.companies:
         if not mentions(headline, company):
             raise ValueError(f"Company is not in the headline: {company!r}")
-    return facts
+    return apply_ma_rule(facts)
 
 
 if __name__ == "__main__":
