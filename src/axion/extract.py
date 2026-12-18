@@ -37,13 +37,15 @@ SYSTEM_PROMPT = f"""You extract structured facts from one news headline.
 Use only what the headline says. Do not predict prices or give advice.
 
 - event_type: the category that fits the main event best.
-  Use "corporate_action" for mergers, acquisitions, buybacks, and stock splits,
-  including rumored ones. Use "commodities" for news about the price or supply
+  Use "corporate_action" only for mergers, acquisitions, buybacks, and stock
+  splits, including rumored ones. Other news about a company is not a
+  corporate action. Use "commodities" for news about the price or supply
   of oil, gas, metals, or crops, even if the cause is geopolitical.
   Use "other" for court cases, fines, regulation, and anything else that does
   not fit.
-- companies: names of companies in the headline, exactly as written. Do not
-  convert them to ticker symbols. Use [] if none.
+- companies: companies named in the headline, exactly as written. Do not
+  convert them to ticker symbols. A description is not a name: for "the
+  chipmaker raises prices", use []. Use [] if none.
 - tone: the tone of the wording only, not the likely effect on any market or
   stock. Use "mixed" if the wording is clearly both positive and negative.
   If the tone is unclear or you are unsure, use "neutral".
