@@ -29,6 +29,10 @@ Never break these. If a request seems to need it, stop and ask first.
    - All reads of stored data go through the as_of functions in store.py; no
      direct SQL outside store.py. Exception: tests/test_store.py may query
      tables directly to check what was stored.
+   - Split- and dividend-adjusted prices are rewritten after every later split
+     or dividend, so their levels contain future knowledge. Backtest strategies
+     use them only as ratios (returns, or a price against its own average),
+     never as price levels. Live trading uses raw prices.
 4. **No secrets in code or commits.** API keys live in `.env` (ignored by git) and
    are loaded with `pydantic-settings`. Never hardcode, print, or log them.
 5. **Timestamps and source on everything.** Every stored record keeps source,
@@ -36,6 +40,8 @@ Never break these. If a request seems to need it, stop and ask first.
 6. **Only the user resumes trading.** Claude never runs `axion.kill --resume`,
    and never deletes or edits `data/HALT`. Halting with `axion.kill` is always
    allowed.
+7. **No tuning on the full period.** Any parameter tuning must use walk-forward
+   testing; never pick parameters by looking at the full-period result.
 
 ## Environment
 

@@ -28,7 +28,7 @@ CLOSE_LAG = dt.timedelta(minutes=30)
 
 # Columns that record when *we* stored a row. A rerun that differs only in
 # these is still a duplicate.
-STORED_AT_COLUMNS = {"ingested_at", "extracted_at"}
+STORED_AT_COLUMNS = {"ingested_at", "extracted_at", "finished_at"}
 
 # A key includes the publication or availability time. A rerun of the same row
 # is skipped, but a revision (published later) is stored as a new row.
@@ -135,6 +135,29 @@ CREATE TABLE IF NOT EXISTS risk_events (
     recorded_at TIMESTAMPTZ NOT NULL
 );
 
+-- Index members from a named list. as_of is when the list was true (when we
+-- fetched it); it says nothing about who was a member in the past.
+CREATE TABLE IF NOT EXISTS universe (
+    ticker VARCHAR NOT NULL,
+    name VARCHAR NOT NULL,
+    sector VARCHAR,
+    source VARCHAR NOT NULL,
+    as_of TIMESTAMPTZ NOT NULL,
+    ingested_at TIMESTAMPTZ NOT NULL,
+    UNIQUE (ticker, source, as_of)
+);
+
+-- Which ticker, source and date range the backfill has finished, so a stopped
+-- backfill can continue where it left off.
+CREATE TABLE IF NOT EXISTS backfill_progress (
+    ticker VARCHAR NOT NULL,
+    source VARCHAR NOT NULL,
+    start_date DATE NOT NULL,
+    end_date DATE NOT NULL,
+    finished_at TIMESTAMPTZ NOT NULL,
+    UNIQUE (ticker, source, start_date, end_date)
+);
+
 -- One row per run_day, so a date can't be run twice or out of order.
 CREATE TABLE IF NOT EXISTS runs (
     run_date DATE NOT NULL UNIQUE,
@@ -204,11 +227,12 @@ def store_row(
     # so building the SQL text from them is safe. Values are passed separately.
     compared = [column for column in row if column not in STORED_AT_COLUMNS]
     where = " AND ".join(f"{column} = ?" for column in key)
-    existing = con.execute(
+    matches = con.execute(
         f"SELECT {', '.join(compared)} FROM {table} WHERE {where}",
         [row[column] for column in key],
-    ).fetchone()
-    if existing is not None:
+    ).fetchall()
+    if matches:
+        existing = matches[0]
         if existing != tuple(row[column] for column in compared):
             raise ValueError(
                 f"{table} already has a different row for {key}: "
@@ -232,7 +256,7 @@ def insert_news(con: duckdb.DuckDBPyConnection, item: NewsItem) -> int:
         "SELECT id FROM news_raw WHERE source = ? AND source_id = ? "
         "AND published_at = ?",
         [item.source, item.source_id, item.published_at],
-    ).fetchone()
+    ).fetchall()[0]
     return news_id
 
 
@@ -332,22 +356,99 @@ def facts_as_of(
     )
 
 
-def prices_as_of(con: duckdb.DuckDBPyConnection, t: dt.datetime) -> list[dict]:
-    """Price bars available by time t, each in its latest version as of t."""
+def prices_as_of(
+    con: duckdb.DuckDBPyConnection,
+    t: dt.datetime,
+    tickers: list[str] | None = None,
+    source: str | None = None,
+    start: dt.date | None = None,
+) -> list[dict]:
+    """Price bars available by time t, each in its latest version as of t.
+
+    tickers, source and start (earliest date) only narrow the result. Nothing
+    from after t is ever returned, whatever the filters.
+    """
     require_aware(t)
+    conditions, values = ["available_at <= ?"], [t]
+    if tickers is not None:
+        conditions.append("list_contains(?, ticker)")
+        values.append(list(tickers))
+    if source is not None:
+        conditions.append("source = ?")
+        values.append(source)
+    if start is not None:
+        conditions.append("date >= ?")
+        values.append(start)
     return fetch_dicts(
         con.execute(
-            """
+            f"""
             SELECT * FROM prices
-            WHERE available_at <= ?
+            WHERE {" AND ".join(conditions)}
             QUALIFY row_number() OVER (
                 PARTITION BY ticker, date, source ORDER BY available_at DESC
             ) = 1
             ORDER BY ticker, date, source
             """,
-            [t],
+            values,
         )
     )
+
+
+def insert_prices_bulk(con: duckdb.DuckDBPyConnection, bars: list[PriceBar]) -> int:
+    """Store many bars at once. Return how many were new.
+
+    A bar whose ticker, date and source already has a stored version is left
+    alone: changes to stored bars are revisions, and only the daily ingest adds
+    those. So a rerun adds nothing, and nothing is ever overwritten.
+    """
+    if not bars:
+        return 0
+    import pandas as pd
+
+    frame = pd.DataFrame([bar.model_dump() for bar in bars])
+    (before,) = con.execute("SELECT count(*) FROM prices").fetchall()[0]
+    con.register("incoming_prices", frame)
+    try:
+        con.execute(
+            """
+            INSERT INTO prices (ticker, date, open, high, low, close, volume,
+                                source, available_at, ingested_at)
+            SELECT DISTINCT ON (ticker, CAST(date AS DATE), source)
+                   ticker, CAST(date AS DATE), open, high, low, close, volume,
+                   source, available_at, ingested_at
+            FROM incoming_prices i
+            WHERE NOT EXISTS (
+                SELECT 1 FROM prices p
+                WHERE p.ticker = i.ticker AND p.date = CAST(i.date AS DATE)
+                  AND p.source = i.source
+            )
+            """
+        )
+    finally:
+        con.unregister("incoming_prices")
+    (after,) = con.execute("SELECT count(*) FROM prices").fetchall()[0]
+    return after - before
+
+
+def copy_price_source(
+    con: duckdb.DuckDBPyConnection, from_path: Path, source: str
+) -> int:
+    """Copy every bar of one source from another database file into this one.
+
+    Used to give each backtest its own file, so it can't touch the live account.
+    """
+    path = str(from_path).replace("'", "''")
+    con.execute(f"ATTACH '{path}' AS live (READ_ONLY)")
+    try:
+        con.execute(
+            "INSERT INTO prices SELECT * FROM live.prices WHERE source = ?", [source]
+        )
+    finally:
+        con.execute("DETACH live")
+    (copied,) = con.execute(
+        "SELECT count(*) FROM prices WHERE source = ?", [source]
+    ).fetchall()[0]
+    return copied
 
 
 # --- paper account: writes ---
@@ -375,7 +476,7 @@ def insert_order(
         "INSERT INTO orders (ticker, side, quantity, decided_at, reason, recorded_at) "
         "VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
         [ticker, side, quantity, decided_at, reason, now],
-    ).fetchone()
+    ).fetchall()[0]
     insert_order_event(con, order_id, "pending", decided_at, None, now)
     return order_id
 
@@ -528,4 +629,69 @@ def runs_as_of(con: duckdb.DuckDBPyConnection, t: dt.datetime) -> list[dict]:
     require_aware(t)
     return fetch_dicts(
         con.execute("SELECT * FROM runs WHERE decided_at <= ? ORDER BY run_date", [t])
+    )
+
+
+# --- universe and backfill progress ---
+
+
+def insert_universe(con, rows: list[dict], source: str, as_of, now) -> int:
+    """Store one snapshot of an index's members. Return how many were new."""
+    require_aware(as_of)
+    added = 0
+    for row in rows:
+        record = {
+            "ticker": row["ticker"],
+            "name": row["name"],
+            "sector": row.get("sector"),
+            "source": source,
+            "as_of": as_of,
+            "ingested_at": now,
+        }
+        added += store_row(con, "universe", record, ["ticker", "source", "as_of"])
+    return added
+
+
+def universe_as_of(con: duckdb.DuckDBPyConnection, t: dt.datetime) -> list[dict]:
+    """The newest universe snapshot taken by time t."""
+    require_aware(t)
+    return fetch_dicts(
+        con.execute(
+            """
+            SELECT * FROM universe
+            WHERE as_of = (SELECT max(as_of) FROM universe WHERE as_of <= ?)
+            ORDER BY ticker
+            """,
+            [t],
+        )
+    )
+
+
+def insert_backfill_done(con, tickers, source, start, end, now) -> None:
+    require_aware(now)
+    for ticker in tickers:
+        store_row(
+            con,
+            "backfill_progress",
+            {
+                "ticker": ticker,
+                "source": source,
+                "start_date": start,
+                "end_date": end,
+                "finished_at": now,
+            },
+            ["ticker", "source", "start_date", "end_date"],
+        )
+
+
+def backfill_progress_as_of(
+    con: duckdb.DuckDBPyConnection, t: dt.datetime
+) -> list[dict]:
+    """Backfill pieces finished by time t."""
+    require_aware(t)
+    return fetch_dicts(
+        con.execute(
+            "SELECT * FROM backfill_progress WHERE finished_at <= ? ORDER BY ticker",
+            [t],
+        )
     )

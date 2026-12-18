@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from axion import paper, risk, store
 from axion.enrich import prompt_commit
 from axion.evaluate import model_digest
+from axion.ingest import PRICE_SOURCE
 from axion.signal import signals
 
 
@@ -51,7 +52,8 @@ def run_day(
         raise SystemExit(
             f"Already ran up to {runs[-1]['run_date']}; dates must move forward"
         )
-    if not any(bar["date"] == day for bar in store.prices_as_of(con, t)):
+    todays = store.prices_as_of(con, t, source=PRICE_SOURCE, start=day)
+    if not any(bar["date"] == day for bar in todays):
         raise SystemExit(f"No prices for {day}: not a trading day, or not ingested")
 
     try:
@@ -66,18 +68,21 @@ def run_day(
             raise SystemExit(f"Can't open the account: {config_error}")
         paper.open_account(con, config.paper.starting_cash, t, now)
     if config is not None:
-        report.fills = paper.fill_pending(con, config.paper, t, now, halted)
+        report.fills = paper.fill_pending(
+            con, config.paper, t, now, halted, PRICE_SOURCE
+        )
 
     held = paper.positions(con, t)
-    closes = paper.latest_closes(con, t)
     account = risk.Account(
         cash=paper.cash(con, t),
-        equity=paper.equity(con, t),
+        equity=paper.equity(con, t, PRICE_SOURCE),
         positions=held,
         previous_equity=runs[-1]["equity"] if runs else None,
     )
     since = runs[-1]["decided_at"] if runs else None
     found, report.notes = signals(con, since, t, model_digest, prompt_commit)
+    wanted = set(held) | {signal.ticker for signal in found}
+    closes = paper.latest_closes(con, t, sorted(wanted), PRICE_SOURCE)
 
     for signal in found:
         report.signals.append(f"{signal.action} {signal.ticker}: {signal.headline}")

@@ -84,6 +84,27 @@ def ingest_news(con, client, tickers, start, end, now) -> int:
 # --- prices ---
 
 
+def to_price_bar(bar, source: str, now: dt.datetime) -> store.PriceBar | None:
+    """Turn one Alpaca daily bar into a PriceBar, or None if it isn't finished."""
+    # Alpaca stamps a daily bar at midnight New York time.
+    day = bar.timestamp.astimezone(store.MARKET_TIMEZONE).date()
+    available_at = store.daily_bar_available_at(day)
+    if available_at > now:
+        return None
+    return store.PriceBar(
+        ticker=bar.symbol,
+        date=day,
+        open=bar.open,
+        high=bar.high,
+        low=bar.low,
+        close=bar.close,
+        volume=int(bar.volume),
+        source=source,
+        available_at=available_at,
+        ingested_at=now,
+    )
+
+
 def ingest_prices(con, client, tickers, start, end, now) -> int:
     """Store new and changed daily bars for the tickers. Return how many were added."""
     first, last = day_bounds(start, end)
@@ -99,28 +120,14 @@ def ingest_prices(con, client, tickers, start, end, now) -> int:
     bar_set = client.get_stock_bars(request)
     known = {
         (row["ticker"], row["date"], row["source"]): row
-        for row in store.prices_as_of(con, now)
+        for row in store.prices_as_of(con, now, tickers, PRICE_SOURCE, start)
     }
     added = 0
     for bars in bar_set.data.values():
         for bar in bars:
-            # Alpaca stamps a daily bar at midnight New York time.
-            day = bar.timestamp.astimezone(store.MARKET_TIMEZONE).date()
-            available_at = store.daily_bar_available_at(day)
-            if available_at > now:
+            row = to_price_bar(bar, PRICE_SOURCE, now)
+            if row is None:
                 continue  # today's bar while trading is still going on: incomplete
-            row = store.PriceBar(
-                ticker=bar.symbol,
-                date=day,
-                open=bar.open,
-                high=bar.high,
-                low=bar.low,
-                close=bar.close,
-                volume=int(bar.volume),
-                source=PRICE_SOURCE,
-                available_at=available_at,
-                ingested_at=now,
-            )
             stored = known.get((row.ticker, row.date, row.source))
             if stored is not None:
                 values = ["open", "high", "low", "close", "volume"]

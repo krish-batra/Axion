@@ -12,3 +12,15 @@ max_position_pct = 10         # largest position, as % of equity
 max_open_positions = 5        # most tickers held at once
 daily_loss_limit_pct = 2      # block new buys after equity falls this much since the last run
 order_size_pct = 5            # size of a new buy, as % of equity
+
+# Simulated accounts used by backtests (axion.backtest). They never touch the
+# paper account above, and the kill switch doesn't apply to them.
+[backtest.paper]
+starting_cash = 100000
+commission_per_order = 0.0
+slippage_bps = 5
+
+[backtest.limits]
+max_position_pct = 100        # a strategy may put everything in one ticker (SPY)
+max_open_positions = 25       # momentum holds 20
+# daily_loss_limit_pct is left out: a backtest holds through bad days

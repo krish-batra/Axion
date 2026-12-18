@@ -397,3 +397,94 @@ def test_old_database_file_gets_the_new_fact_columns(tmp_path):
     columns = {row[0] for row in con.execute("DESCRIBE news_facts").fetchall()}
     con.close()
     assert {"is_ma_buyback_split", "second_event_type"} <= columns
+
+
+# --- bulk prices, filters, universe and backfill progress ---
+
+
+def test_bulk_insert_adds_bars_once_and_never_overwrites(con):
+    first = [bar(), bar(ticker="MSFT")]
+    assert store.insert_prices_bulk(con, first) == 2
+    changed = bar(close=999.0, ingested_at=dt.datetime(2026, 12, 18, tzinfo=UTC))
+
+    assert store.insert_prices_bulk(con, first + [changed]) == 0
+    assert count(con, "prices") == 2
+    stored = store.prices_as_of(con, dt.datetime(2027, 1, 1, tzinfo=UTC), ["AAPL"])
+    assert [row["close"] for row in stored] == [104.0]
+
+
+def test_bulk_insert_drops_duplicates_within_one_batch(con):
+    assert store.insert_prices_bulk(con, [bar(), bar()]) == 1
+    assert store.insert_prices_bulk(con, []) == 0
+
+
+def test_bulk_insert_keeps_other_sources_separate(con):
+    assert store.insert_prices_bulk(con, [bar(), bar(source="other")]) == 2
+
+
+def test_price_filters_only_narrow_and_never_show_the_future(con):
+    days = [dt.date(2026, 12, d) for d in (14, 15, 16)]
+    store.insert_prices_bulk(
+        con,
+        [
+            bar(
+                ticker=ticker,
+                date=day,
+                source=source,
+                available_at=store.daily_bar_available_at(day),
+            )
+            for ticker in ("AAPL", "MSFT")
+            for day in days
+            for source in ("raw", "adjusted")
+        ],
+    )
+    t = store.daily_bar_available_at(days[1])
+
+    everything = store.prices_as_of(con, t)
+    filtered = store.prices_as_of(con, t, ["AAPL"], "raw", days[1])
+
+    assert len(everything) == 8  # 2 tickers x 2 days x 2 sources: not the 16th
+    assert [(r["ticker"], r["date"], r["source"]) for r in filtered] == [
+        ("AAPL", days[1], "raw")
+    ]
+    assert store.prices_as_of(con, t, []) == []
+    assert all(row["available_at"] <= t for row in everything)
+
+
+def test_copy_price_source_copies_one_source(con, tmp_path):
+    store.insert_prices_bulk(con, [bar(), bar(source="other")])
+    con.close()
+    target = store.connect(tmp_path / "copy.duckdb")
+    try:
+        assert store.copy_price_source(target, tmp_path / "test.duckdb", "fake") == 1
+        assert count(target, "prices") == 1
+    finally:
+        target.close()
+
+
+def test_universe_as_of_returns_the_newest_snapshot_known_then(con):
+    june = dt.datetime(2026, 6, 1, tzinfo=UTC)
+    december = dt.datetime(2026, 12, 1, tzinfo=UTC)
+    store.insert_universe(con, [{"ticker": "AAA", "name": "A"}], "wiki", june, june)
+    rows = [{"ticker": "BBB", "name": "B", "sector": "Tech"}]
+    store.insert_universe(con, rows, "wiki", december, december)
+
+    assert store.universe_as_of(con, june - dt.timedelta(days=1)) == []
+    assert [r["ticker"] for r in store.universe_as_of(con, june)] == ["AAA"]
+    assert [r["ticker"] for r in store.universe_as_of(con, december)] == ["BBB"]
+
+
+def test_universe_rejects_naive_times(con):
+    with pytest.raises(ValueError):
+        store.universe_as_of(con, dt.datetime(2026, 1, 1))
+
+
+def test_backfill_progress_is_hidden_until_finished(con):
+    start, end = dt.date(2016, 1, 4), dt.date(2026, 12, 17)
+    finished = dt.datetime(2026, 12, 18, 12, tzinfo=UTC)
+    store.insert_backfill_done(con, ["AAPL", "MSFT"], "raw", start, end, finished)
+    store.insert_backfill_done(con, ["AAPL"], "raw", start, end, finished)  # rerun
+
+    assert store.backfill_progress_as_of(con, finished - dt.timedelta(seconds=1)) == []
+    done = store.backfill_progress_as_of(con, finished)
+    assert sorted(row["ticker"] for row in done) == ["AAPL", "MSFT"]

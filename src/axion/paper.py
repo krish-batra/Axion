@@ -11,6 +11,9 @@ from axion import store
 from axion.risk import PaperConfig
 
 MARKET_OPEN = dt.time(9, 30)
+# How far back to look for a ticker's latest close. A held stock with no price
+# for this long is an error, not something to value at an old price.
+CLOSE_LOOKBACK = dt.timedelta(days=30)
 
 
 def open_account(con, starting_cash: float, at: dt.datetime, now: dt.datetime):
@@ -34,19 +37,22 @@ def positions(con, t: dt.datetime) -> dict[str, int]:
     return {ticker: shares for ticker, shares in held.items() if shares != 0}
 
 
-def latest_closes(con, t: dt.datetime) -> dict[str, float]:
-    """The most recent close known at t, per ticker."""
+def latest_closes(
+    con, t: dt.datetime, tickers: list[str] | None = None, source: str | None = None
+) -> dict[str, float]:
+    """The most recent close known at t, per ticker (from one source, if given)."""
     closes: dict[str, tuple[dt.date, float]] = {}
-    for bar in store.prices_as_of(con, t):
+    start = (t - CLOSE_LOOKBACK).date()
+    for bar in store.prices_as_of(con, t, tickers, source, start):
         if bar["ticker"] not in closes or bar["date"] > closes[bar["ticker"]][0]:
             closes[bar["ticker"]] = (bar["date"], bar["close"])
     return {ticker: close for ticker, (_, close) in closes.items()}
 
 
-def equity(con, t: dt.datetime) -> float:
+def equity(con, t: dt.datetime, source: str | None = None) -> float:
     """Cash plus the value of all shares at the latest close."""
-    closes = latest_closes(con, t)
     held = positions(con, t)
+    closes = latest_closes(con, t, list(held), source)
     missing = [ticker for ticker in held if ticker not in closes]
     if missing:
         raise ValueError(f"No price known at {t} for held tickers: {missing}")
@@ -60,14 +66,29 @@ def place_order(con, ticker, side, quantity, decided_at, reason, now) -> int:
 
 
 def fill_pending(
-    con, config: PaperConfig, t: dt.datetime, now: dt.datetime, halted: bool
+    con,
+    config: PaperConfig,
+    t: dt.datetime,
+    now: dt.datetime,
+    halted: bool,
+    source: str | None = None,
 ) -> list[str]:
     """Fill or cancel pending orders using what is known at t. Return notes."""
     notes = []
-    bars = store.prices_as_of(con, t)
-    for order in store.orders_as_of(con, t):
-        if order["status"] != "pending":
-            continue
+    pending = [
+        order for order in store.orders_as_of(con, t) if order["status"] == "pending"
+    ]
+    if not pending:
+        return notes
+    earliest = min(order["decided_at"] for order in pending)
+    bars = store.prices_as_of(
+        con,
+        t,
+        tickers=sorted({order["ticker"] for order in pending}),
+        source=source,
+        start=earliest.astimezone(store.MARKET_TIMEZONE).date(),
+    )
+    for order in pending:
         label = f"{order['side']} {order['quantity']} {order['ticker']}"
         if halted:
             cancel(con, order, t, now, "Trading halted by the kill switch")

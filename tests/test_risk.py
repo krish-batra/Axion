@@ -120,3 +120,39 @@ def test_is_halted_follows_the_flag_file(halt_path):
     assert not risk.is_halted()
     halt_path.write_text("{}")
     assert risk.is_halted()
+
+
+def test_live_config_must_set_a_daily_loss_limit(tmp_path):
+    path = tmp_path / "axion.toml"
+    path.write_text(TEST_CONFIG.replace("daily_loss_limit_pct = 2\n", ""), "utf-8")
+
+    with pytest.raises(ValueError, match="daily_loss_limit_pct"):
+        risk.load_config(path)
+
+
+def test_loads_the_real_backtest_section():
+    backtest = risk.load_config().backtest
+    assert backtest.paper.starting_cash == 100_000
+    assert backtest.limits.daily_loss_limit_pct is None
+
+
+def test_backtest_config_trades_only_its_allowlist():
+    backtest = risk.BacktestConfig(
+        paper={"starting_cash": 1000, "commission_per_order": 0, "slippage_bps": 5},
+        limits={"max_position_pct": 100, "max_open_positions": 25},
+    )
+    config = backtest.as_config(["SPY"])
+
+    assert risk.check("SPY", "buy", 1, 100.0, account(), config, False) is None
+    rejection = risk.check("AAPL", "buy", 1, 100.0, account(), config, False)
+    assert rejection.check_name == "allowlist"
+
+
+def test_no_daily_loss_limit_means_no_daily_loss_check():
+    config = risk.BacktestConfig(
+        paper={"starting_cash": 1000, "commission_per_order": 0, "slippage_bps": 5},
+        limits={"max_position_pct": 100, "max_open_positions": 25},
+    ).as_config(["SPY"])
+    down_50_pct = account(equity=50_000.0, cash=50_000.0, previous_equity=100_000.0)
+
+    assert risk.check("SPY", "buy", 1, 100.0, down_50_pct, config, False) is None

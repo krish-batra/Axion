@@ -26,13 +26,39 @@ class RiskConfig(BaseModel):
     allowlist: list[str]
     max_position_pct: float = Field(gt=0, le=100)
     max_open_positions: int = Field(ge=1)
-    daily_loss_limit_pct: float = Field(gt=0)
+    # None turns the check off (backtests); the live [risk] section must set it.
+    daily_loss_limit_pct: float | None = Field(gt=0)
     order_size_pct: float = Field(gt=0, le=100)
+
+
+class BacktestLimits(BaseModel):
+    """Limits for simulated backtest accounts. The allowlist is the universe."""
+
+    max_position_pct: float = Field(gt=0, le=100)
+    max_open_positions: int = Field(ge=1)
+    daily_loss_limit_pct: float | None = Field(default=None, gt=0)
+
+
+class BacktestConfig(BaseModel):
+    paper: PaperConfig
+    limits: BacktestLimits
+
+    def as_config(self, allowlist: list[str]) -> "Config":
+        """A Config that risk.check() accepts, trading only the given tickers."""
+        risk = RiskConfig(
+            allowlist=allowlist,
+            # order_size_pct is used only by run_day; backtests size orders
+            # from each strategy's target weights instead.
+            order_size_pct=100,
+            **self.limits.model_dump(),
+        )
+        return Config(paper=self.paper, risk=risk)
 
 
 class Config(BaseModel):
     paper: PaperConfig
     risk: RiskConfig
+    backtest: BacktestConfig | None = None
 
 
 def load_config(path: Path | None = None) -> Config:
@@ -112,7 +138,7 @@ def check(
             "open_positions",
             f"Already holding {len(open_tickers)} positions, the maximum",
         )
-    if account.previous_equity:
+    if account.previous_equity and limits.daily_loss_limit_pct is not None:
         change_pct = (account.equity / account.previous_equity - 1) * 100
         if change_pct <= -limits.daily_loss_limit_pct:
             return Rejection(

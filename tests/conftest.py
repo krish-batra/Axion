@@ -6,6 +6,7 @@ import pytest
 
 from axion import risk, store
 from axion.extract import NewsFacts
+from axion.ingest import PRICE_SOURCE
 
 UTC = dt.UTC
 # Monday 14 to Thursday 17 December 2026: four trading days.
@@ -53,7 +54,9 @@ def halt_path(tmp_path, monkeypatch):
     return path
 
 
-def add_bar(con, ticker: str, day: dt.date, open_: float, close: float) -> None:
+def add_bar(
+    con, ticker: str, day: dt.date, open_: float, close: float, source=PRICE_SOURCE
+) -> None:
     store.insert_prices(
         con,
         [
@@ -65,7 +68,7 @@ def add_bar(con, ticker: str, day: dt.date, open_: float, close: float) -> None:
                 low=min(open_, close),
                 close=close,
                 volume=1_000_000,
-                source="fake",
+                source=source,
                 available_at=close_of(day),
                 ingested_at=close_of(day),
             )
