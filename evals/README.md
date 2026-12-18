@@ -17,7 +17,7 @@ Don't put headlines we already used while writing the prompt in `test`.
 | `split`        | `dev` or `test`                                                       |
 | `headline`     | The headline, exactly as published                                    |
 | `event_type`   | One of the categories below                                           |
-| `companies`    | Names exactly as written, separated by `;`. Blank if none             |
+| `companies`    | Names exactly as written, separated by `;`. Blank if none. Descriptions are not names: "Trump's media firm" counts as none |
 | `tone`         | `positive`, `negative`, `neutral`, or `mixed`. Wording only, not market impact. If unsure, `neutral` |
 | `is_fact`      | `true` if reported as having happened, `false` if rumor or speculation |
 | `source`       | Where you found it: publisher or URL                                  |

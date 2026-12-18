@@ -1,1 +1,21 @@
 split,headline,event_type,companies,tone,is_fact,source,event_at,published_at,ingested_at
+dev,"Nasdaq soars 4%, Dow and S&P 500 jump as Nvidia leads tech rally",other,Nvidia,positive,true,Yahoo Finance,,2026-12-17,2026-12-17
+dev,Micron stock falls after topping estimates by a wide margin,earnings,Micron,mixed,true,Yahoo Finance,,2026-12-17,2026-12-17
+dev,Oracle stock rises on OpenAI data center gas pipeline approval,other,Oracle;OpenAI,positive,true,Yahoo Finance,,2026-12-17,2026-12-17
+dev,NYC approves Mamdani-backed bill over Amazon's objection,other,Amazon,neutral,true,Yahoo Finance,,2026-12-17,2026-12-17
+dev,Mortgage rates fall to lowest level in over a month,macro_data,,positive,true,Yahoo Finance,,2026-12-17,2026-12-17
+dev,Natural gas shortage lifts coal demand to an all-time high,commodities,,mixed,true,Semafor,,2026-12-17,2026-12-17
+test,Schwab expects to restore its desktop platform as early as today,other,Schwab,positive,false,Bloomberg,,2026-12-17,2026-12-17
+dev,"House passes China connected-car ban bill, sending it to Trump for his signature",geopolitical,,neutral,true,Yahoo Finance,,2026-12-17,2026-12-17
+test,Nvidia stock and other chipmakers gain as investors eye Micron earnings,other,Nvidia;Micron,positive,true,Yahoo Finance,,2026-12-17,2026-12-17
+dev,Crypto crash punishes Trump-backed firms over aggressive bitcoin bets,other,,negative,true,Reuters,,2026-12-17,2026-12-17
+dev,US bank stocks endure worst rout in decades as pitfalls multiply,other,,negative,true,Reuters,,2026-12-17,2026-12-17
+test,Nike misses quarterly revenue estimates as China weakness drags turnaround,earnings,Nike,negative,true,Reuters,,2026-12-17,2026-12-17
+dev,"Japan's yen intervention dilemma: When to act, and will it work?",monetary_policy,,neutral,false,Reuters,,2026-12-17,2026-12-17
+dev,Cantor Fitzgerald defends Nvidia trades ahead of Lutnick hearing in US Senate,other,Cantor Fitzgerald;Nvidia,neutral,true,Reuters,,2026-12-17,2026-12-17
+dev,TikTok fined $2 billion as EU targets features that keep users scrolling,other,TikTok,negative,true,AP,,2026-12-17,2026-12-17
+test,Google says it will let schools turn off its AI features following a $1B settlement,other,Google,neutral,true,AP,,2026-12-17,2026-12-17
+dev,"Trump's media firm shifts focus again, this time to nuclear fusion, after huge drop in stock",other,,mixed,true,AP,,2026-12-17,2026-12-17
+dev,Micron beats on earnings as revenue more than quadruples,earnings,Micron,positive,true,CNBC,,2026-12-17,2026-12-17
+test,Charles Schwab says Thinkorswim outage caused by suspicious activity found during cybersecurity review,other,Charles Schwab,negative,true,CNBC,,2026-12-17,2026-12-17
+dev,Bonds could have a 'sneaky good year' in 2027. Where to invest now.,other,,positive,false,CNBC,,2026-12-17,2026-12-17
