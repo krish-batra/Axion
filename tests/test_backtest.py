@@ -340,10 +340,8 @@ def _stdev(values):
 
 def test_report_marks_survivorship_biased_strategies(capsys):
     def row(name, biased):
-        result = backtest.Result(
-            name, biased, equity=list(zip(D, [1.0, 1.1, 1.2, 1.1, 1.3], strict=True))
-        )
-        return backtest.metrics(result)
+        equity = list(zip(D, [1.0, 1.1, 1.2, 1.1, 1.3], strict=True))
+        return backtest.metrics(backtest.Result(name, biased, equity=equity))
 
     report = {
         "start": "2024-12-30",
@@ -352,15 +350,170 @@ def test_report_marks_survivorship_biased_strategies(capsys):
         "spy_actual_return": 0.3,
         "benchmark_tracking_difference": 0.0,
         "survivorship_note": backtest.SURVIVORSHIP_NOTE.format(as_of="2026-12-18"),
-        "strategies": [row("buy_and_hold_spy", False), row("momentum", True)],
+        "point_in_time_note": backtest.POINT_IN_TIME_NOTE.format(sources="github:x"),
+        "failures_in_period": [
+            {"date": "2025-01-02", "ticker": "BUST", "reason": "Filed for bankruptcy."}
+        ],
+        "strategies": [
+            row("buy_and_hold_spy", False),
+            row("momentum_current_list", True),
+            row("momentum", False),
+        ],
     }
 
     backtest.print_report(report)
 
     out = capsys.readouterr().out
     assert (
-        "momentum: SURVIVORSHIP-BIASED: universe = S&P 500 members as of 2026-12-18"
-        in out
+        "momentum_current_list: SURVIVORSHIP-BIASED: universe = S&P 500 members"
+        " as of 2026-12-18" in out
     )
+    assert "momentum: Picks from the S&P 500 members on each date (github:x)" in out
     assert "buy_and_hold_spy: SURVIVORSHIP" not in out
+    assert "2025-01-02 BUST: Filed for bankruptcy. Held by: none" in out
     assert "0% risk-free rate" in out
+
+
+# --- removed stocks, membership and flags in the account ---
+
+
+def add_change(con, day, removed, reason, added=None):
+    row = {
+        "effective_date": day,
+        "added_ticker": added,
+        "removed_ticker": removed,
+        "reason": reason,
+        "source": "fake",
+        "ingested_at": NOW,
+    }
+    key = ["effective_date", "added_ticker", "removed_ticker", "source"]
+    store.insert_bulk(con, "index_changes", [row], key)
+
+
+class HoldOne:
+    """Buys one ticker on the first day and never trades again."""
+
+    survivorship_biased = False
+
+    def __init__(self, ticker):
+        self.ticker, self.name = ticker, "hold_" + ticker
+
+    def targets(self, market, context):
+        return None if context.held or context.previous_day else {self.ticker: 1.0}
+
+
+def test_a_failed_company_is_written_off_at_zero_on_its_removal_date(con):
+    days = weekdays(12)
+    # Trading stops after day 4 (as SVB's did) and it's removed on day 7.
+    add_series(con, "BANK", days[:5], [100.0] * 5)
+    add_series(con, "SPY", days, [100.0] * 12)
+    add_change(con, days[7], "BANK", "The FDIC placed it into receivership.")
+
+    result = replay(con, HoldOne("BANK"), days, ["BANK", "SPY"])
+
+    (case,) = result.removals
+    assert case["kind"] == "failure_written_off"
+    assert case["date"] == days[7].isoformat()
+    assert case["price"] == 0.0
+    assert case["value_at_last_close"] == case["quantity"] * 100.0
+    assert paper.positions(con, close_of(days[7])) == {}
+    cost = case["quantity"] * 100.0 * 1.001
+    assert result.equity[-1][1] == pytest.approx(100_000 - cost)
+    assert result.trades == 1  # the write-off isn't a market trade
+
+
+def test_a_stock_that_stops_trading_is_sold_at_its_last_close(con):
+    days = weekdays(12)
+    add_series(con, "GONE", days[:4], [100.0, 100.0, 100.0, 120.0])
+    add_series(con, "SPY", days, [100.0] * 12)
+
+    result = replay(con, HoldOne("GONE"), days, ["GONE", "SPY"])
+
+    (case,) = result.removals
+    assert case["kind"] == "stopped_trading_sold"
+    assert case["price"] == 120.0
+    assert case["last_trading_day"] == days[3].isoformat()
+    # Sold once 5 trading days had passed with no trading.
+    assert case["date"] == days[3 + backtest.GONE_AFTER_DAYS].isoformat()
+
+
+def test_a_bad_price_is_never_used_for_value_or_fills(con):
+    days = weekdays(4)
+    closes = [100.0, 100.0, -50.0, 100.0]
+    add_series(con, "SPY", days, closes, opens=closes)
+
+    result = replay(con, BuyAndHoldSPY(), days)
+
+    (fill,) = store.fills_as_of(con, NOW)
+    assert fill["price"] > 0
+    assert [b["date"] for b in result.bad_prices] == [days[2]]
+    assert result.equity[2][1] > 90_000  # valued at the last good close
+
+
+def add_members(con, day, tickers):
+    rows = [
+        {"date": day, "ticker": t, "source": "fake", "ingested_at": NOW}
+        for t in tickers
+    ]
+    store.insert_bulk(con, "membership", rows, ["date", "ticker", "source"])
+
+
+def test_momentum_never_buys_a_stock_that_is_not_a_member_that_day(con):
+    days = weekdays(45)
+    tickers = ["A", "B", "C", "D"]
+    for number, ticker in enumerate(tickers):
+        rate = 1.01 - number * 0.002  # A rises fastest, D slowest
+        add_series(con, ticker, days, [100 * rate**n for n in range(45)])
+    add_series(con, "SPY", days, [100.0] * 45)
+    add_members(con, days[0], ["B", "C", "D", "SPY"])  # A, the leader, isn't in yet
+    march = next(day for day in days if day.month == 3)
+    add_members(con, march, ["A", "B", "C", "SPY"])  # A joins, D leaves
+
+    result = replay(con, ShortMomentum(), days, [*tickers, "SPY"])
+
+    picks = {day.month: sorted(targets) for day, targets in result.decisions}
+    assert picks[2] == ["B", "C"]
+    assert picks[3] == ["A", "B"]
+
+
+def flag_rows(tickers, day, detail):
+    return [
+        {
+            "ticker": ticker,
+            "source": SOURCE,
+            "date": day,
+            "check_name": "big_move",
+            "detail": detail,
+            "available_at": close_of(day),
+            "detected_at": NOW,
+        }
+        for ticker in tickers
+    ]
+
+
+def test_a_flag_after_a_day_never_changes_decisions_up_to_that_day(tmp_path):
+    days = weekdays(45)
+    closes = momentum_prices(days)
+    tickers = ["S0", "S1", "S2", "S3", "S4", "S5"]
+    flag_day = days[30]
+
+    def replay_with(flags, name):
+        con = store.connect(tmp_path / f"{name}.duckdb")
+        for ticker, series in closes.items():
+            add_series(con, ticker, days, series)
+        key = ["ticker", "source", "date", "check_name"]
+        store.insert_bulk(con, "data_flags", flags, key)
+        result = replay(con, ShortMomentum(tickers), days, list(closes))
+        con.close()
+        return result
+
+    baseline = replay_with([], "clean")
+    flagged = replay_with(flag_rows(tickers[:4], flag_day, "test"), "flagged")
+
+    def before(result):
+        return [d for d in result.decisions if d[0] < flag_day]
+
+    assert before(flagged) == before(baseline)
+    after = [targets for day, targets in flagged.decisions if day >= flag_day]
+    assert after
+    assert all(not set(targets) & set(tickers[:4]) for targets in after)

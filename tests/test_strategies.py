@@ -6,10 +6,20 @@ from axion.strategies import BuyAndHoldSPY, Context, Momentum, Trend
 
 
 class FakeMarket:
-    def __init__(self, closes: dict[str, list[float]]):
+    def __init__(self, closes: dict[str, list[float]], members=None, flagged=()):
         self.data = closes
+        self.member_list = members if members is not None else list(closes)
+        self.flagged_tickers = set(flagged)
+        self.asked_for = []
+
+    def members(self):
+        return self.member_list
+
+    def flagged(self, tickers, count):
+        return self.flagged_tickers & set(tickers)
 
     def closes(self, tickers, count):
+        self.asked_for = list(tickers)
         return {
             ticker: series[-count:]
             for ticker, series in self.data.items()
@@ -95,7 +105,31 @@ def test_momentum_waits_until_20_stocks_have_a_year_of_history():
     )
 
 
-def test_only_momentum_is_marked_survivorship_biased():
+def test_momentum_picks_only_from_that_days_members():
+    closes = {f"S{n:02}": series(n / 100) for n in range(30)}
+    closes["SPY"] = series(5.0)
+    members = [f"S{n:02}" for n in range(5, 30)] + ["SPY"]  # S00-S04 not members
+    market = FakeMarket(closes, members=members)
+
+    targets = Momentum().targets(market, context(day=FEB_2, previous=JAN_30))
+
+    assert "SPY" not in market.asked_for  # the benchmark fund is never picked
+    assert not {"S00", "S01", "S02", "S03", "S04"} & set(market.asked_for)
+    assert set(targets) == {f"S{n:02}" for n in range(10, 30)}
+
+
+def test_momentum_skips_flagged_tickers():
+    closes = {f"S{n:02}": series(n / 100) for n in range(30)}
+    market = FakeMarket(closes, flagged={"S29", "S28"})
+
+    targets = Momentum().targets(market, context(day=FEB_2, previous=JAN_30))
+
+    assert not {"S29", "S28"} & set(targets)
+    assert set(targets) == {f"S{n:02}" for n in range(8, 28)}
+
+
+def test_only_momentum_on_a_fixed_list_is_marked_survivorship_biased():
+    assert not Momentum().survivorship_biased
     assert Momentum([]).survivorship_biased
     assert not BuyAndHoldSPY().survivorship_biased
     assert not Trend().survivorship_biased

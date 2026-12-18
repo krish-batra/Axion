@@ -456,7 +456,7 @@ def test_copy_price_source_copies_one_source(con, tmp_path):
     con.close()
     target = store.connect(tmp_path / "copy.duckdb")
     try:
-        assert store.copy_price_source(target, tmp_path / "test.duckdb", "fake") == 1
+        assert store.copy_backtest_data(target, tmp_path / "test.duckdb", "fake") == 1
         assert count(target, "prices") == 1
     finally:
         target.close()
@@ -488,3 +488,83 @@ def test_backfill_progress_is_hidden_until_finished(con):
     assert store.backfill_progress_as_of(con, finished - dt.timedelta(seconds=1)) == []
     done = store.backfill_progress_as_of(con, finished)
     assert sorted(row["ticker"] for row in done) == ["AAPL", "MSFT"]
+
+
+# --- membership, index changes and flags ---
+
+
+def member_rows(day, tickers, source="list"):
+    return [
+        {"date": day, "ticker": t, "source": source, "ingested_at": JAN_1_10AM}
+        for t in tickers
+    ]
+
+
+def test_members_as_of_uses_the_latest_list_dated_by_then(con):
+    jan, mar = dt.date(2026, 1, 2), dt.date(2026, 3, 2)
+    key = ["date", "ticker", "source"]
+    store.insert_bulk(con, "membership", member_rows(jan, ["AAA", "BBB"]), key)
+    store.insert_bulk(con, "membership", member_rows(mar, ["BBB", "CCC"]), key)
+
+    def at(day):
+        return dt.datetime.combine(day, dt.time(12), tzinfo=UTC)
+
+    assert store.members_as_of(con, at(jan - dt.timedelta(days=1))) == []
+    assert store.members_as_of(con, at(jan)) == ["AAA", "BBB"]
+    assert store.members_as_of(con, at(mar - dt.timedelta(days=1))) == ["AAA", "BBB"]
+    assert store.members_as_of(con, at(mar)) == ["BBB", "CCC"]
+    # From February on: the January list was still in effect, then March's.
+    assert store.member_tickers_between(con, at(mar), dt.date(2026, 2, 1)) == [
+        "AAA",
+        "BBB",
+        "CCC",
+    ]
+    assert store.member_tickers_between(con, at(jan), dt.date(2026, 2, 1)) == [
+        "AAA",
+        "BBB",
+    ]
+    assert store.membership_sources(con, at(jan)) == ["list"]
+
+
+def test_index_changes_are_hidden_until_they_take_effect(con):
+    day = dt.date(2023, 3, 15)
+    row = {
+        "effective_date": day,
+        "added_ticker": "PODD",
+        "removed_ticker": "SIVB",
+        "reason": "receivership",
+        "source": "wiki",
+        "ingested_at": JAN_1_10AM,
+    }
+    key = ["effective_date", "added_ticker", "removed_ticker", "source"]
+    assert store.insert_bulk(con, "index_changes", [row, row], key) == 1
+    assert store.insert_bulk(con, "index_changes", [row], key) == 0
+
+    the_day_before = dt.datetime(2023, 3, 14, 23, tzinfo=NEW_YORK)
+    assert store.index_changes_as_of(con, the_day_before) == []
+    on_the_day = dt.datetime(2023, 3, 15, 9, tzinfo=NEW_YORK)
+    assert [
+        c["removed_ticker"] for c in store.index_changes_as_of(con, on_the_day)
+    ] == ["SIVB"]
+
+
+def test_bulk_insert_treats_empty_key_values_as_equal(con):
+    row = {
+        "effective_date": dt.date(2023, 1, 3),
+        "added_ticker": None,
+        "removed_ticker": "XYZ",
+        "reason": "",
+        "source": "wiki",
+        "ingested_at": JAN_1_10AM,
+    }
+    key = ["effective_date", "added_ticker", "removed_ticker", "source"]
+    store.insert_bulk(con, "index_changes", [row], key)
+    assert store.insert_bulk(con, "index_changes", [row], key) == 0
+
+
+def test_tickers_with_prices_hides_bars_not_yet_available(con):
+    store.insert_prices_bulk(con, [bar()])
+    available = store.daily_bar_available_at(dt.date(2026, 12, 16))
+    assert store.tickers_with_prices(con, available, "fake") == {"AAPL"}
+    early = available - dt.timedelta(seconds=1)
+    assert store.tickers_with_prices(con, early, "fake") == set()

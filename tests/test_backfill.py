@@ -152,3 +152,10 @@ def test_a_ticker_with_no_bars_is_not_marked_done(con, capsys):
     assert "no bars for T007" in capsys.readouterr().out
     client = FakeBarsClient(DAYS)
     assert run(con, client) == (4, 1)  # only T007 is tried again
+
+
+def test_a_ticker_recorded_done_but_without_bars_is_tried_again(con):
+    store.insert_backfill_done(con, ["T000"], "raw", START, END, NOW)  # empty
+    client = FakeBarsClient(DAYS)
+
+    assert run(con, client) == (120 * 4, 120)

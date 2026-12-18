@@ -14,6 +14,7 @@ Run: uv run python -m axion.backtest
 """
 
 import argparse
+import bisect
 import datetime as dt
 import itertools
 import json
@@ -32,6 +33,9 @@ RESULTS_DIR = REPO / "backtests" / "runs"
 ACCOUNTS_DIR = REPO / "data" / "backtests"
 DEFAULT_START = dt.date(2017, 1, 3)  # 2016 is kept as warm-up for the averages
 TRADING_DAYS_PER_YEAR = 252
+# A held stock with no trading for this many days in a row is treated as gone
+# (acquired, renamed or delisted) and sold at its last close.
+GONE_AFTER_DAYS = 5
 # Buys use 99% of equity, leaving room for slippage and the gap between the
 # close we size at and the next open we fill at.
 CASH_BUFFER = 0.99
@@ -65,6 +69,16 @@ class Market:
             if len(values) >= count
         }
 
+    def members(self) -> list[str]:
+        """The index members on this day."""
+        return store.members_as_of(self.con, self.t)
+
+    def flagged(self, tickers: list[str], count: int) -> set[str]:
+        """Tickers with a flagged bar among (at least) their last `count` bars."""
+        start = (self.t - dt.timedelta(days=int(count * 1.5) + 10)).date()
+        flags = store.flags_as_of(self.con, self.t, self.source, tickers, start)
+        return {flag["ticker"] for flag in flags}
+
 
 @dataclass
 class Result:
@@ -77,6 +91,8 @@ class Result:
     slippage: float = 0.0
     rejected: int = 0
     cancelled: int = 0
+    removals: list[dict] = field(default_factory=list)
+    bad_prices: list[dict] = field(default_factory=list)
 
 
 def trading_days(con, source: str, start: dt.date, end: dt.date, now) -> list[dt.date]:
@@ -142,6 +158,76 @@ def rebalance(con, targets, t, account: risk.Account, closes, config, name, now)
     return rejected
 
 
+def failed_companies(con, t: dt.datetime) -> dict[str, dict]:
+    """Tickers removed from the index by t because the company failed."""
+    return {
+        change["removed_ticker"]: change
+        for change in store.index_changes_as_of(con, t)
+        if change["removed_ticker"]
+        and universe.FAILURE_PATTERN.search(change["reason"] or "")
+    }
+
+
+def missed_days(days: list[dt.date], position: int, last: dt.date) -> int:
+    """How many trading days, up to days[position], came after `last`."""
+    return position + 1 - bisect.bisect_right(days, last)
+
+
+def settle_removed(con, held, day, days, t, source, now) -> tuple[list, list]:
+    """Close positions in stocks that failed or stopped trading. Return what happened.
+
+    A company removed from the index as a failure (bankruptcy, receivership) is
+    written off at $0 on the removal date. A stock with no trading for
+    GONE_AFTER_DAYS days is sold at its last close.
+    """
+    if not held:
+        return [], []
+    removals, bad_prices = [], []
+    failures = failed_companies(con, t)
+    start = (t - dt.timedelta(days=45)).date()
+    last_active: dict[str, dict] = {}
+    for bar in store.prices_as_of(con, t, list(held), source, start):
+        if bar["date"] == day and bar["close"] <= 0:
+            bad_prices.append(
+                {"ticker": bar["ticker"], "date": day, "close": bar["close"]}
+            )
+        if bar["volume"] > 0 and bar["close"] > 0:
+            last_active[bar["ticker"]] = bar
+    position = days.index(day)
+    for ticker, quantity in sorted(held.items()):
+        last = last_active.get(ticker)
+        failure = failures.get(ticker)
+        if failure is not None and (day - failure["effective_date"]).days <= 30:
+            price, kind, reason = 0.0, "failure_written_off", failure["reason"]
+        elif last is None or missed_days(days, position, last["date"]) >= (
+            GONE_AFTER_DAYS
+        ):
+            price = last["close"] if last else 0.0
+            kind, reason = (
+                "stopped_trading_sold",
+                "No trading since " + (str(last["date"]) if last else "45+ days ago"),
+            )
+        else:
+            continue
+        paper.close_position(con, ticker, quantity, price, t, f"removed: {reason}", now)
+        removals.append(
+            {
+                "ticker": ticker,
+                "date": day.isoformat(),
+                "kind": kind,
+                "quantity": quantity,
+                "price": price,
+                "last_close": last["close"] if last else None,
+                "last_trading_day": last["date"].isoformat() if last else None,
+                "value_at_last_close": round(quantity * last["close"], 2)
+                if last
+                else None,
+                "reason": reason,
+            }
+        )
+    return removals, bad_prices
+
+
 def run(strategy, con, config: risk.BacktestConfig, allowlist, source, days, now):
     """Replay the strategy over the given trading days in the account `con`."""
     checks = config.as_config(allowlist)
@@ -155,6 +241,11 @@ def run(strategy, con, config: risk.BacktestConfig, allowlist, source, days, now
         for note in paper.fill_pending(con, config.paper, t, now, False, source):
             if note.startswith("Cancelled"):
                 result.cancelled += 1
+        removals, bad_prices = settle_removed(
+            con, paper.positions(con, t), day, days, t, source, now
+        )
+        result.removals += removals
+        result.bad_prices += bad_prices
         held = paper.positions(con, t)
         equity = paper.equity(con, t, source)
         result.equity.append((day, equity))
@@ -174,7 +265,14 @@ def run(strategy, con, config: risk.BacktestConfig, allowlist, source, days, now
 
     end = store.daily_bar_available_at(days[-1])
     slippage = config.paper.slippage_bps / 10_000
+    closed_out = {
+        order["id"]
+        for order in store.orders_as_of(con, end)
+        if order["reason"].startswith("removed:")
+    }
     for fill in store.fills_as_of(con, end):
+        if fill["order_id"] in closed_out:
+            continue  # not a market trade: no slippage, counted under removals
         result.trades += 1
         result.commission += fill["commission"]
         factor = 1 + slippage if fill["side"] == "buy" else 1 - slippage
@@ -246,6 +344,8 @@ def metrics(result: Result) -> dict:
         "costs": round(result.commission + result.slippage, 2),
         "orders_rejected": result.rejected,
         "orders_cancelled": result.cancelled,
+        "removals": result.removals,
+        "bad_prices_valued_at_last_good_close": result.bad_prices,
     }
 
 
@@ -259,6 +359,13 @@ def spy_return(con, source, start: dt.date, end: dt.date, now) -> float:
 # --- report ---
 
 SURVIVORSHIP_NOTE = "SURVIVORSHIP-BIASED: universe = S&P 500 members as of {as_of}"
+POINT_IN_TIME_NOTE = (
+    "Picks from the S&P 500 members on each date ({sources}). Remaining biases: "
+    "the member list is unofficial; a renamed ticker is sold and may be bought "
+    "back under its new name; a stock that stops trading is sold at its last "
+    "close, which is generous for halts; only failures Wikipedia names are "
+    "written off at $0."
+)
 
 
 def print_report(report: dict) -> None:
@@ -296,9 +403,45 @@ def print_report(report: dict) -> None:
     print(f"{'':14}" + "".join(f"{name:>{width}}" for name in names))
     for label, cells in lines:
         print(f"{label:14}" + "".join(f"{cell:>{width}}" for cell in cells))
+    print()
     for row in rows:
         if row["survivorship_biased"]:
-            print("\n" + row["strategy"] + ": " + report["survivorship_note"])
+            print(row["strategy"] + ": " + report["survivorship_note"])
+        elif row["strategy"].startswith("momentum"):
+            print(row["strategy"] + ": " + report["point_in_time_note"])
+    print(
+        "\nFailures in the period (removed from the index, written off at $0 if held):"
+    )
+    for case in report["failures_in_period"]:
+        held_by = [
+            row["strategy"]
+            for row in rows
+            if any(
+                r["ticker"] == case["ticker"] and r["kind"] == "failure_written_off"
+                for r in row["removals"]
+            )
+        ]
+        print(
+            f"  {case['date']} {case['ticker']}: {case['reason']} "
+            f"Held by: {', '.join(held_by) or 'none'}"
+        )
+    for row in rows:
+        if not row["removals"] and not row["bad_prices_valued_at_last_good_close"]:
+            continue
+        print(
+            f"\n{row['strategy']}: positions closed because the stock left the market"
+        )
+        for r in row["removals"]:
+            lost = r["value_at_last_close"] or 0
+            print(
+                f"  {r['date']} {r['ticker']} x{r['quantity']}: {r['kind']} at "
+                f"${r['price']:.2f} (last close ${r['last_close'] or 0:.2f}, "
+                f"worth ${lost:,.0f} then)"
+            )
+        for b in row["bad_prices_valued_at_last_good_close"]:
+            print(
+                f"  {b['date']} {b['ticker']}: bad close {b['close']:.2f}, valued at last good close"
+            )
 
 
 def run_git(*args: str) -> str:
@@ -344,20 +487,32 @@ def main(argv: list[str] | None = None) -> None:
     try:
         source = latest_snapshot(live, now)
         members = store.universe_as_of(live, now)
+        past_members = store.member_tickers_between(live, now, args.start)
+        membership_sources = store.membership_sources(live, now)
+        failures = failed_companies(live, now)
     finally:
         live.close()
+    if not past_members:
+        raise SystemExit("No past members stored: run uv run python -m axion.universe")
     stocks = [row["ticker"] for row in members if row["ticker"] != BENCHMARK]
-    allowlist = stocks + [BENCHMARK]
+    allowlist = sorted(set(stocks) | set(past_members) | {BENCHMARK})
     universe_as_of = members[0]["as_of"].date().isoformat()
 
     ACCOUNTS_DIR.mkdir(parents=True, exist_ok=True)
     reports = []
     days = None
-    for strategy in [BuyAndHoldSPY(), Trend(), Momentum(stocks)]:
+    strategies = [
+        BuyAndHoldSPY(),
+        Trend(),
+        Momentum(),  # members on each date
+        # Today's list, kept to show how much survivorship bias adds.
+        Momentum(stocks, name="momentum_current_list"),
+    ]
+    for strategy in strategies:
         path = ACCOUNTS_DIR / f"{stamp}-{strategy.name}.duckdb"
         con = store.connect(path)
         try:
-            store.copy_price_source(con, live_path, source)
+            store.copy_backtest_data(con, live_path, source)
             if days is None:
                 end = args.end or now.astimezone(store.MARKET_TIMEZONE).date()
                 days = trading_days(con, source, args.start, end, now)
@@ -379,6 +534,21 @@ def main(argv: list[str] | None = None) -> None:
         "universe_source": universe.SOURCE_URL,
         "universe_as_of": universe_as_of,
         "survivorship_note": SURVIVORSHIP_NOTE.format(as_of=universe_as_of),
+        "membership_sources": membership_sources,
+        "point_in_time_note": POINT_IN_TIME_NOTE.format(
+            sources=", ".join(membership_sources)
+        ),
+        "failures_in_period": [
+            {
+                "date": change["effective_date"].isoformat(),
+                "ticker": ticker,
+                "reason": change["reason"],
+            }
+            for ticker, change in sorted(
+                failures.items(), key=lambda item: item[1]["effective_date"]
+            )
+            if days[0] <= change["effective_date"] <= days[-1]
+        ],
         "start": days[0].isoformat(),
         "end": days[-1].isoformat(),
         "trading_days": len(days),

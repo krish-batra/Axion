@@ -61,26 +61,33 @@ class Trend:
 class Momentum:
     """Once a month, hold the 20 stocks that rose most over the past 12 months.
 
-    Equal weights (5% each). Stocks come from today's S&P 500 list, so results
-    are survivorship-biased.
+    Equal weights (5% each). By default it picks from the S&P 500 members on
+    each date. Given a fixed list instead (today's members), its results are
+    survivorship-biased. Either way, tickers with a flagged bar (see
+    quality.py) inside the 12-month window are skipped.
     """
 
-    name = "momentum"
-    survivorship_biased = True
     lookback_days = 252  # trading days in a year
     top = 20
 
-    def __init__(self, universe: list[str]):
+    def __init__(self, universe: list[str] | None = None, name: str = "momentum"):
         self.universe = universe
+        self.name = name
+        self.survivorship_biased = universe is not None
 
     def targets(self, market, context: Context) -> dict[str, float] | None:
         previous = context.previous_day
         if previous is not None and previous.month == context.day.month:
             return None  # rebalance only on the first trading day of a month
-        # One more close than the lookback, to measure a full 252-day return.
-        closes = market.closes(self.universe, self.lookback_days + 1)
+        count = self.lookback_days + 1  # one more close, for a full 252-day return
+        if self.universe is not None:
+            tickers = self.universe
+        else:
+            tickers = [t for t in market.members() if t != BENCHMARK]
+        flagged = market.flagged(tickers, count)
+        closes = market.closes([t for t in tickers if t not in flagged], count)
         if len(closes) < self.top:
-            return None  # not enough stocks with a year of history yet
+            return None  # not enough stocks with a year of clean history yet
         returns = {
             ticker: series[-1] / series[0] - 1 for ticker, series in closes.items()
         }

@@ -28,7 +28,7 @@ CLOSE_LAG = dt.timedelta(minutes=30)
 
 # Columns that record when *we* stored a row. A rerun that differs only in
 # these is still a duplicate.
-STORED_AT_COLUMNS = {"ingested_at", "extracted_at", "finished_at"}
+STORED_AT_COLUMNS = {"ingested_at", "extracted_at", "finished_at", "detected_at"}
 
 # A key includes the publication or availability time. A rerun of the same row
 # is skipped, but a revision (published later) is stored as a new row.
@@ -156,6 +156,38 @@ CREATE TABLE IF NOT EXISTS backfill_progress (
     end_date DATE NOT NULL,
     finished_at TIMESTAMPTZ NOT NULL,
     UNIQUE (ticker, source, start_date, end_date)
+);
+
+-- Index members on each date a list was published for (effective dates).
+CREATE TABLE IF NOT EXISTS membership (
+    date DATE NOT NULL,
+    ticker VARCHAR NOT NULL,
+    source VARCHAR NOT NULL,
+    ingested_at TIMESTAMPTZ NOT NULL,
+    UNIQUE (date, ticker, source)
+);
+
+-- Additions to and removals from the index, with the stated reason.
+CREATE TABLE IF NOT EXISTS index_changes (
+    effective_date DATE NOT NULL,
+    added_ticker VARCHAR,
+    removed_ticker VARCHAR,
+    reason VARCHAR,
+    source VARCHAR NOT NULL,
+    ingested_at TIMESTAMPTZ NOT NULL,
+    UNIQUE (effective_date, added_ticker, removed_ticker, source)
+);
+
+-- Price bars that failed a data check (see quality.py).
+CREATE TABLE IF NOT EXISTS data_flags (
+    ticker VARCHAR NOT NULL,
+    source VARCHAR NOT NULL,
+    date DATE NOT NULL,
+    check_name VARCHAR NOT NULL,
+    detail VARCHAR NOT NULL,
+    available_at TIMESTAMPTZ NOT NULL,
+    detected_at TIMESTAMPTZ NOT NULL,
+    UNIQUE (ticker, source, date, check_name)
 );
 
 -- One row per run_day, so a date can't be run twice or out of order.
@@ -394,6 +426,51 @@ def prices_as_of(
     )
 
 
+def insert_bulk(
+    con: duckdb.DuckDBPyConnection, table: str, rows: list[dict], key: list[str]
+) -> int:
+    """Store many rows at once. Return how many were new.
+
+    A row whose key already has a stored version is left alone, so a rerun
+    adds nothing and nothing is ever overwritten. Table and column names come
+    from this file, never from outside data.
+    """
+    if not rows:
+        return 0
+    import pandas as pd
+
+    frame = pd.DataFrame(rows)
+    columns = list(frame.columns)
+    # Dates arrive as Python dates; cast so they compare with DATE columns.
+    dates = ("date", "effective_date", "start_date", "end_date")
+
+    def incoming(column: str) -> str:
+        # Dates arrive as Python dates; cast so they compare with DATE columns.
+        name = f"i.{column}"
+        return f"CAST({name} AS DATE)" if column in dates else name
+
+    select = ", ".join(incoming(column) for column in columns)
+    match = " AND ".join(
+        f"t.{column} IS NOT DISTINCT FROM {incoming(column)}" for column in key
+    )
+    (before,) = con.execute(f"SELECT count(*) FROM {table}").fetchall()[0]
+    con.register("incoming_rows", frame)
+    try:
+        con.execute(
+            f"""
+            INSERT INTO {table} ({", ".join(columns)})
+            SELECT DISTINCT ON ({", ".join(incoming(column) for column in key)})
+                   {select}
+            FROM incoming_rows i
+            WHERE NOT EXISTS (SELECT 1 FROM {table} t WHERE {match})
+            """
+        )
+    finally:
+        con.unregister("incoming_rows")
+    (after,) = con.execute(f"SELECT count(*) FROM {table}").fetchall()[0]
+    return after - before
+
+
 def insert_prices_bulk(con: duckdb.DuckDBPyConnection, bars: list[PriceBar]) -> int:
     """Store many bars at once. Return how many were new.
 
@@ -401,48 +478,31 @@ def insert_prices_bulk(con: duckdb.DuckDBPyConnection, bars: list[PriceBar]) -> 
     alone: changes to stored bars are revisions, and only the daily ingest adds
     those. So a rerun adds nothing, and nothing is ever overwritten.
     """
-    if not bars:
-        return 0
-    import pandas as pd
-
-    frame = pd.DataFrame([bar.model_dump() for bar in bars])
-    (before,) = con.execute("SELECT count(*) FROM prices").fetchall()[0]
-    con.register("incoming_prices", frame)
-    try:
-        con.execute(
-            """
-            INSERT INTO prices (ticker, date, open, high, low, close, volume,
-                                source, available_at, ingested_at)
-            SELECT DISTINCT ON (ticker, CAST(date AS DATE), source)
-                   ticker, CAST(date AS DATE), open, high, low, close, volume,
-                   source, available_at, ingested_at
-            FROM incoming_prices i
-            WHERE NOT EXISTS (
-                SELECT 1 FROM prices p
-                WHERE p.ticker = i.ticker AND p.date = CAST(i.date AS DATE)
-                  AND p.source = i.source
-            )
-            """
-        )
-    finally:
-        con.unregister("incoming_prices")
-    (after,) = con.execute("SELECT count(*) FROM prices").fetchall()[0]
-    return after - before
+    rows = [bar.model_dump() for bar in bars]
+    return insert_bulk(con, "prices", rows, ["ticker", "date", "source"])
 
 
-def copy_price_source(
+def copy_backtest_data(
     con: duckdb.DuckDBPyConnection, from_path: Path, source: str
 ) -> int:
-    """Copy every bar of one source from another database file into this one.
+    """Copy one price source, with its data flags, and the index history.
 
     Used to give each backtest its own file, so it can't touch the live account.
+    Returns how many price bars were copied.
     """
     path = str(from_path).replace("'", "''")
     con.execute(f"ATTACH '{path}' AS live (READ_ONLY)")
     try:
-        con.execute(
-            "INSERT INTO prices SELECT * FROM live.prices WHERE source = ?", [source]
-        )
+        for table, where in [
+            ("prices", "source = ?"),
+            ("data_flags", "source = ?"),
+            ("membership", "TRUE OR ? IS NULL"),
+            ("index_changes", "TRUE OR ? IS NULL"),
+        ]:
+            con.execute(
+                f"INSERT INTO {table} SELECT * FROM live.{table} WHERE {where}",
+                [source],
+            )
     finally:
         con.execute("DETACH live")
     (copied,) = con.execute(
@@ -693,5 +753,106 @@ def backfill_progress_as_of(
         con.execute(
             "SELECT * FROM backfill_progress WHERE finished_at <= ? ORDER BY ticker",
             [t],
+        )
+    )
+
+
+def tickers_with_prices(con: duckdb.DuckDBPyConnection, t: dt.datetime, source: str):
+    """Tickers that have at least one bar from this source available by t."""
+    require_aware(t)
+    rows = con.execute(
+        "SELECT DISTINCT ticker FROM prices WHERE available_at <= ? AND source = ?",
+        [t, source],
+    ).fetchall()
+    return {ticker for (ticker,) in rows}
+
+
+# --- index history and data flags ---
+
+
+def market_day(t: dt.datetime) -> dt.date:
+    return t.astimezone(MARKET_TIMEZONE).date()
+
+
+def members_as_of(con: duckdb.DuckDBPyConnection, t: dt.datetime) -> list[str]:
+    """The index members in effect on t's day, from the latest list dated by then.
+
+    Lists are dated by when changes took effect, which is after they were
+    announced, so a list is never known before its date.
+    """
+    require_aware(t)
+    rows = con.execute(
+        """
+        SELECT ticker FROM membership
+        WHERE date = (SELECT max(date) FROM membership WHERE date <= ?)
+        ORDER BY ticker
+        """,
+        [market_day(t)],
+    ).fetchall()
+    return sorted({ticker for (ticker,) in rows})
+
+
+def membership_sources(con: duckdb.DuckDBPyConnection, t: dt.datetime) -> list[str]:
+    """Where the member lists in effect by t's day came from."""
+    require_aware(t)
+    rows = con.execute(
+        "SELECT DISTINCT source FROM membership WHERE date <= ? ORDER BY source",
+        [market_day(t)],
+    ).fetchall()
+    return [source for (source,) in rows]
+
+
+def member_tickers_between(
+    con: duckdb.DuckDBPyConnection, t: dt.datetime, start: dt.date
+) -> list[str]:
+    """Every ticker that was a member at some point from start to t's day."""
+    require_aware(t)
+    first = con.execute(
+        "SELECT max(date) FROM membership WHERE date <= ?", [start]
+    ).fetchall()[0][0]
+    rows = con.execute(
+        "SELECT DISTINCT ticker FROM membership WHERE date >= ? AND date <= ?",
+        [first or start, market_day(t)],
+    ).fetchall()
+    return sorted(ticker for (ticker,) in rows)
+
+
+def index_changes_as_of(con: duckdb.DuckDBPyConnection, t: dt.datetime) -> list[dict]:
+    """Index changes that had taken effect by t's day."""
+    require_aware(t)
+    return fetch_dicts(
+        con.execute(
+            """
+            SELECT * FROM index_changes WHERE effective_date <= ?
+            ORDER BY effective_date, removed_ticker
+            """,
+            [market_day(t)],
+        )
+    )
+
+
+def flags_as_of(
+    con: duckdb.DuckDBPyConnection,
+    t: dt.datetime,
+    source: str,
+    tickers: list[str] | None = None,
+    start: dt.date | None = None,
+) -> list[dict]:
+    """Data flags on bars available by t (optionally only some tickers, from start)."""
+    require_aware(t)
+    conditions, values = ["available_at <= ?", "source = ?"], [t, source]
+    if tickers is not None:
+        conditions.append("list_contains(?, ticker)")
+        values.append(list(tickers))
+    if start is not None:
+        conditions.append("date >= ?")
+        values.append(start)
+    return fetch_dicts(
+        con.execute(
+            f"""
+            SELECT * FROM data_flags WHERE {" AND ".join(conditions)}
+            ORDER BY ticker, date, check_name
+            """,
+            values,
         )
     )

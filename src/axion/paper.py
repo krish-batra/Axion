@@ -44,6 +44,8 @@ def latest_closes(
     closes: dict[str, tuple[dt.date, float]] = {}
     start = (t - CLOSE_LOOKBACK).date()
     for bar in store.prices_as_of(con, t, tickers, source, start):
+        if bar["close"] <= 0:
+            continue  # a bad price (see quality.py): keep the last good one
         if bar["ticker"] not in closes or bar["date"] > closes[bar["ticker"]][0]:
             closes[bar["ticker"]] = (bar["date"], bar["close"])
     return {ticker: close for ticker, (_, close) in closes.items()}
@@ -99,7 +101,9 @@ def fill_pending(
         later = [
             bar
             for bar in bars
-            if bar["ticker"] == order["ticker"] and bar["date"] > decided_day
+            if bar["ticker"] == order["ticker"]
+            and bar["date"] > decided_day
+            and bar["open"] > 0  # never fill at a bad price
         ]
         if not later:
             notes.append(f"Still pending {label}: next open not known yet")
@@ -149,3 +153,21 @@ def cancel(con, order: dict, t, now, reason: str) -> None:
         side=order["side"],
         quantity=order["quantity"],
     )
+
+
+def close_position(con, ticker, quantity, price, at, reason, now) -> None:
+    """Sell a whole position at a given price, outside the market.
+
+    Used by backtests when a held stock leaves the market: at its last close if
+    it stopped trading, or at $0 if the company failed.
+    """
+    # Decided a moment before the fill, so the "pending" and "filled" statuses
+    # can't share a time and the latest one is always "filled".
+    decided_at = at - dt.timedelta(seconds=1)
+    order_id = store.insert_order(
+        con, ticker, "sell", quantity, decided_at, reason, now
+    )
+    order = {"id": order_id, "ticker": ticker, "side": "sell", "quantity": quantity}
+    store.insert_fill(con, order, price, 0.0, at, now)
+    store.insert_cash(con, at, price * quantity, "trade", order_id, now)
+    store.insert_order_event(con, order_id, "filled", at, reason, now)

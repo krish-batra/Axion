@@ -77,3 +77,91 @@ def test_stock_tickers_leaves_out_the_benchmark(tmp_path):
 
     assert universe.stock_tickers(con, now) == ["AAPL", "BRK.B", "MMM"]
     con.close()
+
+
+# --- past members and changes ---
+
+MEMBERS = ",".join(f"T{n:03}" for n in range(497))
+CSV = (
+    "date,tickers\n"
+    f'2014-06-02,"{MEMBERS},OLD1,OLD2,OLD3"\n'
+    f'2016-01-04,"{MEMBERS},OLD1,OLD2,OLD3"\n'
+    f'2017-03-20,"{MEMBERS},OLD1,OLD2,NEW1"\n'
+    f'2018-01-02,"{MEMBERS},OLD1,OLD2,NEW1"\n'
+)
+CHANGES_PAGE = """
+<table class="wikitable sortable" id="changes"><tbody>
+<tr><th rowspan="2">Effective Date</th><th colspan="2">Added</th>
+<th colspan="2">Removed</th><th rowspan="2">Reason</th><th rowspan="2">Refs</th></tr>
+<tr><th>Ticker</th><th>Security</th><th>Ticker</th><th>Security</th></tr>
+<tr><td>March 15, 2023</td><td>PODD</td><td>Insulet</td><td>SIVB</td>
+<td>SVB Financial</td><td>The FDIC placed it into receivership.</td><td>[1]</td></tr>
+<tr><td>March 20, 2017</td><td>NEW1</td><td>New One</td><td>OLD3</td><td>Old Three</td>
+<td>Market capitalization changes.</td><td>[2]</td></tr>
+<tr><td>March 21, 2017</td><td>NEW2</td><td>New Two</td><td>OLD2</td><td>Old Two</td>
+<td>Market capitalization changes.</td></tr>
+<tr><td>January 18, 2019</td><td>TFX</td><td>Teleflex</td><td>PCG</td><td>PG&amp;E</td>
+<td>PG&amp;E filed for bankruptcy.</td><td>[3]</td></tr>
+</tbody></table>
+"""
+
+
+def test_parses_the_membership_csv_from_the_start_date():
+    rows = universe.parse_membership(CSV)
+
+    lists = universe.snapshots(rows)
+    assert sorted(lists) == [
+        dt.date(2016, 1, 4),
+        dt.date(2017, 3, 20),
+        dt.date(2018, 1, 2),
+    ]
+    assert "NEW1" in lists[dt.date(2017, 3, 20)]
+    assert "OLD3" not in lists[dt.date(2017, 3, 20)]
+
+
+def test_a_short_member_list_is_an_error():
+    with pytest.raises(ValueError, match="Only 2 members"):
+        universe.parse_membership('date,tickers\n2016-01-04,"AAA,BBB"\n')
+
+
+def test_parses_the_changes_table():
+    changes = universe.parse_changes(CHANGES_PAGE)
+
+    assert changes[0] == {
+        "effective_date": dt.date(2023, 3, 15),
+        "added_ticker": "PODD",
+        "removed_ticker": "SIVB",
+        "reason": "The FDIC placed it into receivership.",
+    }
+    assert changes[2]["removed_ticker"] == "OLD2"  # a row without refs
+
+
+def test_cross_check_reports_changes_the_list_does_not_show():
+    rows = universe.parse_membership(CSV)
+    changes = universe.parse_changes(CHANGES_PAGE)
+
+    problems = universe.cross_check(rows, changes)
+
+    # NEW1/OLD3 match. NEW2/OLD2 on 21 March 2017 aren't in the list; the
+    # others are after the list ends, so they can't be checked.
+    assert problems == [
+        "2017-03-21: Wikipedia says NEW2 was added; the list disagrees",
+        "2017-03-21: Wikipedia says OLD2 was removed; the list disagrees",
+    ]
+
+
+def test_changes_after_the_list_ends_extend_it():
+    rows = universe.parse_membership(CSV)
+    changes = universe.parse_changes(CHANGES_PAGE)
+
+    lists = universe.snapshots(universe.extend_with_changes(rows, changes))
+
+    assert sorted(lists) == [dt.date(2019, 1, 18), dt.date(2023, 3, 15)]
+    assert "PCG" not in lists[dt.date(2019, 1, 18)]
+    assert "TFX" in lists[dt.date(2019, 1, 18)]
+    assert {"PODD", "TFX"} <= lists[dt.date(2023, 3, 15)]
+
+
+def test_failures_are_the_bankruptcies_and_receiverships():
+    changes = universe.parse_changes(CHANGES_PAGE)
+    assert [c["removed_ticker"] for c in universe.failures(changes)] == ["SIVB", "PCG"]

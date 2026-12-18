@@ -69,12 +69,16 @@ def backfill_source(
 
     Return (bars added, tickers fetched).
     """
+    # Done means recorded as finished and actually holding bars: a ticker that
+    # once came back empty (DOW, before the fix below) is tried again.
+    has_bars = store.tickers_with_prices(con, now, source)
     done = {
         row["ticker"]
         for row in store.backfill_progress_as_of(con, now)
         if row["source"] == source
         and row["start_date"] == start
         and row["end_date"] == end
+        and row["ticker"] in has_bars
     }
     todo = [ticker for ticker in tickers if ticker not in done]
     first, last = ingest.day_bounds(start, end)
@@ -128,11 +132,14 @@ def main(argv: list[str] | None = None) -> None:
     )
     con = store.connect()
     try:
-        tickers = [row["ticker"] for row in store.universe_as_of(con, now)]
-        if not tickers:
+        # Today's members, plus every company that was a member since prices start.
+        today = [row["ticker"] for row in store.universe_as_of(con, now)]
+        if not today:
             raise SystemExit(
                 "No universe stored yet: run uv run python -m axion.universe"
             )
+        past = store.member_tickers_between(con, now, args.start)
+        tickers = sorted(set(today) | set(past))
         for source, adjustment in [
             (ingest.PRICE_SOURCE, Adjustment.RAW),
             (adjusted_source(snapshot), Adjustment.ALL),
