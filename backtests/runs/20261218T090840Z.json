@@ -1,0 +1,221 @@
+{
+  "timestamp": "20261218T090840Z",
+  "git_commit": "ef9757f68d9b23c32b784e86cb7c5848211d977e",
+  "uncommitted_changes": false,
+  "source": "alpaca:sip:all@2026-12-18",
+  "universe_source": "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies",
+  "universe_as_of": "2026-12-18",
+  "survivorship_note": "SURVIVORSHIP-BIASED: universe = S&P 500 members as of 2026-12-18",
+  "membership_sources": [
+    "github:fja05680/sp500@a2430f2af0",
+    "wikipedia:historical-components:after-2026-08-18"
+  ],
+  "point_in_time_note": "Picks from the S&P 500 members on each date (github:fja05680/sp500@a2430f2af0, wikipedia:historical-components:after-2026-08-18). Remaining biases: the member list is unofficial; a renamed ticker is sold and may be bought back under its new name; a stock that stops trading is sold at its last close, which is generous for halts; only failures Wikipedia names are written off at $0.",
+  "failures_in_period": [
+    {
+      "date": "2019-01-18",
+      "ticker": "PCG",
+      "reason": "Pacific Gas & Electric Company filed for bankruptcy."
+    },
+    {
+      "date": "2023-03-15",
+      "ticker": "SBNY",
+      "reason": "The FDIC placed Signature Bank into FDIC Receivership."
+    },
+    {
+      "date": "2023-03-15",
+      "ticker": "SIVB",
+      "reason": "The FDIC placed SVB's main subsidiary, Silicon Valley Bank, into receivership."
+    },
+    {
+      "date": "2023-05-04",
+      "ticker": "FRC",
+      "reason": "The Federal Deposit Insurance Corporation (FDIC) placed First Republic Bank into receivership."
+    }
+  ],
+  "start": "2017-01-03",
+  "end": "2026-12-17",
+  "trading_days": 2504,
+  "sharpe_risk_free": 0,
+  "config": {
+    "paper": {
+      "starting_cash": 100000.0,
+      "commission_per_order": 0.0,
+      "slippage_bps": 5.0
+    },
+    "limits": {
+      "max_position_pct": 100.0,
+      "max_open_positions": 25,
+      "daily_loss_limit_pct": null
+    }
+  },
+  "spy_actual_return": 2.701905696431338,
+  "benchmark_tracking_difference": -0.0310978686313379,
+  "strategies": [
+    {
+      "strategy": "buy_and_hold_spy",
+      "survivorship_biased": false,
+      "start_equity": 100000.0,
+      "end_equity": 367080.78,
+      "total_return": 2.6708078278,
+      "annualized_return": 0.13988159795558186,
+      "yearly_returns": {
+        "2017": 0.20390422780000006,
+        "2018": -0.04927891989250133,
+        "2019": 0.3091687675780934,
+        "2020": 0.18353711234814307,
+        "2021": 0.28473651807711353,
+        "2022": -0.18110347451883568,
+        "2023": 0.2606211497490931,
+        "2024": 0.24801879548788852,
+        "2025": 0.17672627232038796,
+        "2026": 0.06271009729551125
+      },
+      "max_drawdown": -0.336245496407924,
+      "sharpe": 0.8211354191950582,
+      "trades": 1,
+      "commission": 0.0,
+      "slippage": 49.58,
+      "costs": 49.58,
+      "orders_rejected": 0,
+      "orders_cancelled": 0,
+      "removals": [],
+      "bad_prices_valued_at_last_good_close": []
+    },
+    {
+      "strategy": "trend",
+      "survivorship_biased": false,
+      "start_equity": 100000.0,
+      "end_equity": 243989.36,
+      "total_return": 1.4398936142500052,
+      "annualized_return": 0.09395683360170626,
+      "yearly_returns": {
+        "2017": 0.20390422780000006,
+        "2018": -0.05035992573162684,
+        "2019": 0.14374319939352986,
+        "2020": 0.06842637405930474,
+        "2021": 0.28576044725594785,
+        "2022": -0.13446185645084674,
+        "2023": 0.12458184564090935,
+        "2024": 0.24875825193991408,
+        "2025": 0.10577393593970275,
+        "2026": 0.01056611224810955
+      },
+      "max_drawdown": -0.19414272607777583,
+      "sharpe": 0.8032881211199296,
+      "trades": 54,
+      "commission": 0.0,
+      "slippage": 4095.79,
+      "costs": 4095.79,
+      "orders_rejected": 0,
+      "orders_cancelled": 1,
+      "removals": [],
+      "bad_prices_valued_at_last_good_close": []
+    },
+    {
+      "strategy": "momentum",
+      "survivorship_biased": false,
+      "start_equity": 100000.0,
+      "end_equity": 379213.3,
+      "total_return": 2.7921330155385076,
+      "annualized_return": 0.14361942973383046,
+      "yearly_returns": {
+        "2017": 0.07640175431500063,
+        "2018": -0.12518939763411474,
+        "2019": 0.23541871888497634,
+        "2020": 0.158294228062956,
+        "2021": 0.04087751732718625,
+        "2022": 0.207720723669089,
+        "2023": 0.19520405559689724,
+        "2024": 0.3160500996675859,
+        "2025": 0.2109249271569924,
+        "2026": 0.1753418811706302
+      },
+      "max_drawdown": -0.4528393647376485,
+      "sharpe": 0.6024191266785072,
+      "trades": 2968,
+      "commission": 0.0,
+      "slippage": 6873.73,
+      "costs": 6873.73,
+      "orders_rejected": 0,
+      "orders_cancelled": 0,
+      "removals": [
+        {
+          "ticker": "ESRX",
+          "date": "2018-12-28",
+          "kind": "stopped_trading_sold",
+          "quantity": 52,
+          "price": 92.33,
+          "last_close": 92.33,
+          "last_trading_day": "2018-12-20",
+          "value_at_last_close": 4801.16,
+          "reason": "No trading since 2018-12-20"
+        },
+        {
+          "ticker": "LB",
+          "date": "2021-08-09",
+          "kind": "stopped_trading_sold",
+          "quantity": 86,
+          "price": 78.8,
+          "last_close": 78.8,
+          "last_trading_day": "2021-08-02",
+          "value_at_last_close": 6776.8,
+          "reason": "No trading since 2021-08-02"
+        },
+        {
+          "ticker": "NLSN",
+          "date": "2022-10-18",
+          "kind": "stopped_trading_sold",
+          "quantity": 279,
+          "price": 27.98,
+          "last_close": 27.98,
+          "last_trading_day": "2022-10-11",
+          "value_at_last_close": 7806.42,
+          "reason": "No trading since 2022-10-11"
+        },
+        {
+          "ticker": "WRK",
+          "date": "2024-07-12",
+          "kind": "stopped_trading_sold",
+          "quantity": 230,
+          "price": 51.51,
+          "last_close": 51.51,
+          "last_trading_day": "2024-07-05",
+          "value_at_last_close": 11847.3,
+          "reason": "No trading since 2024-07-05"
+        }
+      ],
+      "bad_prices_valued_at_last_good_close": []
+    },
+    {
+      "strategy": "momentum_current_list",
+      "survivorship_biased": true,
+      "start_equity": 100000.0,
+      "end_equity": 1651467.19,
+      "total_return": 15.514671852433018,
+      "annualized_return": 0.32621566631926835,
+      "yearly_returns": {
+        "2017": 0.31218822300300064,
+        "2018": 0.05683526423543417,
+        "2019": 0.4019020422434376,
+        "2020": 0.5362230290036212,
+        "2021": 0.12017277147116823,
+        "2022": 0.1416943090093976,
+        "2023": 0.3332287470622135,
+        "2024": 0.7723567669992508,
+        "2025": 0.3051401036562833,
+        "2026": 0.40199600883091
+      },
+      "max_drawdown": -0.4736323140109785,
+      "sharpe": 1.018187355509599,
+      "trades": 2991,
+      "commission": 0.0,
+      "slippage": 17254.95,
+      "costs": 17254.95,
+      "orders_rejected": 0,
+      "orders_cancelled": 0,
+      "removals": [],
+      "bad_prices_valued_at_last_good_close": []
+    }
+  ]
+}
