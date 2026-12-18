@@ -8,9 +8,12 @@ authors = [
 ]
 requires-python = ">=3.13"
 dependencies = [
+    "duckdb>=2.0.1",
     "ollama>=0.6.5",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
+    "pytz>=2026.6",
+    "tzdata>=2026.6",
 ]
 
 [project.scripts]

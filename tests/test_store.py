@@ -1,0 +1,244 @@
+"""Tests for axion.store, using a temporary database file with fake data."""
+
+import datetime as dt
+
+import duckdb
+import pytest
+from pydantic import ValidationError
+
+from axion import store
+from axion.extract import NewsFacts
+
+UTC = dt.UTC
+NEW_YORK = store.MARKET_TIMEZONE
+JAN_1_10AM = dt.datetime(2026, 1, 1, 10, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def con(tmp_path):
+    connection = store.connect(tmp_path / "test.duckdb")
+    yield connection
+    connection.close()
+
+
+def news(**changes) -> store.NewsItem:
+    fields = {
+        "source": "Reuters",
+        "source_id": "story-1",
+        "headline": "Apple beats estimates",
+        "url": "https://example.com/story-1",
+        "published_at": JAN_1_10AM,
+        "ingested_at": JAN_1_10AM + dt.timedelta(minutes=5),
+        "time_source": "reported",
+    }
+    return store.NewsItem(**{**fields, **changes})
+
+
+def bar(**changes) -> store.PriceBar:
+    day = dt.date(2026, 12, 16)
+    fields = {
+        "ticker": "AAPL",
+        "date": day,
+        "open": 100.0,
+        "high": 105.0,
+        "low": 99.0,
+        "close": 104.0,
+        "volume": 1_000_000,
+        "source": "fake",
+        "available_at": store.daily_bar_available_at(day),
+        "ingested_at": dt.datetime(2026, 12, 17, tzinfo=UTC),
+    }
+    return store.PriceBar(**{**fields, **changes})
+
+
+def count(con, table: str) -> int:
+    # Tests may look at raw tables to check storage. Other code must use *_as_of.
+    return con.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+
+
+# --- news ---
+
+
+def test_headline_published_after_t_is_invisible(con):
+    store.insert_news(con, news())
+
+    assert store.news_as_of(con, JAN_1_10AM - dt.timedelta(seconds=1)) == []
+
+
+def test_headline_is_visible_from_its_publication_time(con):
+    store.insert_news(con, news())
+
+    [row] = store.news_as_of(con, JAN_1_10AM)
+    assert row["headline"] == "Apple beats estimates"
+
+
+def test_news_rerun_inserts_no_duplicates(con):
+    first_id = store.insert_news(con, news())
+    # Fetched again later: only the time we stored it differs.
+    second_id = store.insert_news(
+        con, news(ingested_at=JAN_1_10AM + dt.timedelta(days=1))
+    )
+
+    assert first_id == second_id
+    assert count(con, "news_raw") == 1
+
+
+def test_news_revision_is_a_new_row_and_old_version_stays_visible(con):
+    store.insert_news(con, news())
+    revised_at = JAN_1_10AM + dt.timedelta(hours=2)
+    store.insert_news(
+        con,
+        news(
+            headline="Apple beats estimates, raises dividend", published_at=revised_at
+        ),
+    )
+
+    assert count(con, "news_raw") == 2
+    [before] = store.news_as_of(con, revised_at - dt.timedelta(minutes=1))
+    [after] = store.news_as_of(con, revised_at)
+    assert before["headline"] == "Apple beats estimates"
+    assert after["headline"] == "Apple beats estimates, raises dividend"
+
+
+def test_changed_headline_with_same_time_is_rejected(con):
+    store.insert_news(con, news())
+
+    with pytest.raises(ValueError, match="later time"):
+        store.insert_news(con, news(headline="Apple misses estimates"))
+
+
+def test_other_time_zones_are_stored_as_utc(con):
+    india = dt.timezone(dt.timedelta(hours=5, minutes=30))
+    store.insert_news(
+        con, news(published_at=dt.datetime(2026, 1, 1, 15, 30, tzinfo=india))
+    )
+
+    [row] = store.news_as_of(con, JAN_1_10AM)
+    assert row["published_at"] == JAN_1_10AM
+    assert row["published_at"].utcoffset() == dt.timedelta(0)
+
+
+def test_time_source_must_be_reported_or_estimated():
+    with pytest.raises(ValidationError):
+        news(time_source="guessed")
+
+
+# --- prices ---
+
+
+def test_todays_bar_is_not_available_before_market_close(con):
+    store.insert_prices(con, [bar()])
+    day = dt.date(2026, 12, 16)
+
+    def new_york(hour, minute):
+        return dt.datetime.combine(day, dt.time(hour, minute), tzinfo=NEW_YORK)
+
+    assert store.prices_as_of(con, new_york(15, 59)) == []  # market still open
+    assert store.prices_as_of(con, new_york(16, 29)) == []  # closed, not published
+    assert len(store.prices_as_of(con, new_york(16, 30))) == 1
+
+
+def test_close_time_follows_daylight_saving():
+    # New York is 5 hours behind UTC in winter and 4 hours behind in summer.
+    winter = store.daily_bar_available_at(dt.date(2026, 12, 16))
+    summer = store.daily_bar_available_at(dt.date(2026, 7, 1))
+
+    assert winter == dt.datetime(2026, 12, 16, 21, 30, tzinfo=UTC)
+    assert summer == dt.datetime(2026, 7, 1, 20, 30, tzinfo=UTC)
+
+
+def test_prices_rerun_inserts_no_duplicates(con):
+    later = dt.datetime(2026, 12, 18, tzinfo=UTC)
+
+    assert store.insert_prices(con, [bar()]) == 1
+    assert store.insert_prices(con, [bar(ingested_at=later)]) == 0
+    assert count(con, "prices") == 1
+
+
+def test_price_revision_is_a_new_row(con):
+    corrected_at = dt.datetime(2026, 12, 17, 14, 0, tzinfo=UTC)
+    store.insert_prices(con, [bar(), bar(close=103.5, available_at=corrected_at)])
+
+    assert count(con, "prices") == 2
+    [before] = store.prices_as_of(con, corrected_at - dt.timedelta(seconds=1))
+    [after] = store.prices_as_of(con, corrected_at)
+    assert before["close"] == 104.0
+    assert after["close"] == 103.5
+
+
+def test_changed_price_with_same_time_is_rejected(con):
+    store.insert_prices(con, [bar()])
+
+    with pytest.raises(ValueError, match="later time"):
+        store.insert_prices(con, [bar(close=90.0)])
+
+
+# --- naive timestamps ---
+
+
+@pytest.mark.parametrize("field", ["published_at", "ingested_at", "event_at"])
+def test_naive_news_timestamps_are_rejected(field):
+    with pytest.raises(ValidationError):
+        news(**{field: dt.datetime(2026, 1, 1, 10, 0)})
+
+
+@pytest.mark.parametrize("field", ["available_at", "ingested_at"])
+def test_naive_price_timestamps_are_rejected(field):
+    with pytest.raises(ValidationError):
+        bar(**{field: dt.datetime(2026, 12, 16, 21, 30)})
+
+
+@pytest.mark.parametrize("read", [store.news_as_of, store.prices_as_of])
+def test_naive_as_of_time_is_rejected(con, read):
+    with pytest.raises(ValueError, match="no time zone"):
+        read(con, dt.datetime(2026, 1, 1))
+
+
+# --- facts ---
+
+FACTS = NewsFacts(
+    event_type="earnings",
+    companies=["Apple"],
+    tone="positive",
+    is_fact=True,
+    evidence="Apple beats estimates",
+)
+
+
+def test_facts_rerun_inserts_no_duplicates(con):
+    news_id = store.insert_news(con, news())
+    later = JAN_1_10AM + dt.timedelta(days=1)
+
+    assert store.insert_facts(con, news_id, FACTS, "digest", "abc123", JAN_1_10AM)
+    assert not store.insert_facts(con, news_id, FACTS, "digest", "abc123", later)
+    # A different prompt version is a separate result, not a duplicate.
+    assert store.insert_facts(con, news_id, FACTS, "digest", "def456", later)
+    assert count(con, "news_facts") == 2
+
+
+def test_facts_need_an_existing_headline(con):
+    with pytest.raises(duckdb.ConstraintException):
+        store.insert_facts(con, 999, FACTS, "digest", "abc123", JAN_1_10AM)
+
+
+def test_naive_extracted_at_is_rejected(con):
+    news_id = store.insert_news(con, news())
+
+    with pytest.raises(ValueError, match="no time zone"):
+        store.insert_facts(
+            con, news_id, FACTS, "digest", "abc123", dt.datetime(2026, 1, 2)
+        )
+
+
+# --- database file ---
+
+
+def test_reopening_keeps_data_and_tables(tmp_path):
+    path = tmp_path / "test.duckdb"
+    first = store.connect(path)
+    store.insert_news(first, news())
+    first.close()
+
+    second = store.connect(path)  # creating tables again must not fail or wipe them
+    assert len(store.news_as_of(second, JAN_1_10AM)) == 1
+    second.close()

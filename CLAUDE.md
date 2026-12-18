@@ -26,6 +26,9 @@ Never break these. If a request seems to need it, stop and ask first.
      official release time, filings from the SEC acceptance time).
    - Store a revised figure as a new record with its own publication timestamp.
      Never overwrite the original.
+   - All reads of stored data go through the as_of functions in store.py; no
+     direct SQL outside store.py. Exception: tests/test_store.py may query
+     tables directly to check what was stored.
 4. **No secrets in code or commits.** API keys live in `.env` (ignored by git) and
    are loaded with `pydantic-settings`. Never hardcode, print, or log them.
 5. **Timestamps and source on everything.** Every stored record keeps source,
