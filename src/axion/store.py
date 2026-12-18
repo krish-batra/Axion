@@ -1,7 +1,8 @@
 """Axion's local database.
 
 Write with insert_news, insert_facts and insert_prices. Read only with
-news_as_of and prices_as_of, which hide anything not yet known at a given time.
+news_as_of, facts_as_of and prices_as_of, which hide anything not yet known at
+a given time.
 """
 
 import datetime as dt
@@ -43,17 +44,21 @@ CREATE TABLE IF NOT EXISTS news_raw (
     UNIQUE (source, source_id, published_at)
 );
 
+-- A rejected extraction keeps its error and leaves the fact columns empty.
 CREATE TABLE IF NOT EXISTS news_facts (
     news_id BIGINT NOT NULL REFERENCES news_raw (id),
-    event_type VARCHAR NOT NULL,
-    companies VARCHAR[] NOT NULL,
-    tone VARCHAR NOT NULL,
-    is_fact BOOLEAN NOT NULL,
-    evidence VARCHAR NOT NULL,
+    status VARCHAR NOT NULL CHECK (status IN ('ok', 'rejected')),
+    error VARCHAR,
+    event_type VARCHAR,
+    companies VARCHAR[],
+    tone VARCHAR,
+    is_fact BOOLEAN,
+    evidence VARCHAR,
     model_digest VARCHAR NOT NULL,
     prompt_commit VARCHAR NOT NULL,
     extracted_at TIMESTAMPTZ NOT NULL,
-    UNIQUE (news_id, model_digest, prompt_commit)
+    UNIQUE (news_id, model_digest, prompt_commit),
+    CHECK ((status = 'ok') = (error IS NULL))
 );
 
 CREATE TABLE IF NOT EXISTS prices (
@@ -166,16 +171,26 @@ def insert_news(con: duckdb.DuckDBPyConnection, item: NewsItem) -> int:
 def insert_facts(
     con: duckdb.DuckDBPyConnection,
     news_id: int,
-    facts: NewsFacts,
+    facts: NewsFacts | None,
     model_digest: str,
     prompt_commit: str,
     extracted_at: dt.datetime,
+    error: str | None = None,
 ) -> bool:
-    """Store what the extractor found in one headline. Return True if new."""
+    """Store the extractor's result for one headline. Return True if new.
+
+    Pass facts for a successful extraction, or error (and facts=None) for a
+    rejected one, so failures are recorded instead of disappearing.
+    """
     require_aware(extracted_at)
+    if (facts is None) == (error is None):
+        raise ValueError("Pass either facts or error, not both or neither")
+    fields = facts.model_dump() if facts else dict.fromkeys(NewsFacts.model_fields)
     row = {
         "news_id": news_id,
-        **facts.model_dump(),
+        "status": "ok" if facts else "rejected",
+        "error": error,
+        **fields,
         "model_digest": model_digest,
         "prompt_commit": prompt_commit,
         "extracted_at": extracted_at,
@@ -211,6 +226,40 @@ def news_as_of(con: duckdb.DuckDBPyConnection, t: dt.datetime) -> list[dict]:
             ORDER BY published_at, id
             """,
             [t],
+        )
+    )
+
+
+def facts_as_of(
+    con: duckdb.DuckDBPyConnection,
+    t: dt.datetime,
+    model_digest: str | None = None,
+    prompt_commit: str | None = None,
+) -> list[dict]:
+    """Extraction results known at time t, with their headlines.
+
+    A result is known only once its headline was published and it was
+    extracted. Rejected results are included, with status 'rejected'.
+    Give model_digest or prompt_commit to keep only that version's results.
+    """
+    require_aware(t)
+    conditions = ["n.published_at <= ?", "f.extracted_at <= ?"]
+    values = [t, t]
+    if model_digest is not None:
+        conditions.append("f.model_digest = ?")
+        values.append(model_digest)
+    if prompt_commit is not None:
+        conditions.append("f.prompt_commit = ?")
+        values.append(prompt_commit)
+    return fetch_dicts(
+        con.execute(
+            f"""
+            SELECT f.*, n.source, n.source_id, n.headline, n.published_at
+            FROM news_facts f JOIN news_raw n ON n.id = f.news_id
+            WHERE {" AND ".join(conditions)}
+            ORDER BY n.published_at, f.news_id, f.extracted_at
+            """,
+            values,
         )
     )
 

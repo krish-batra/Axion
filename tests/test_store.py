@@ -242,3 +242,86 @@ def test_reopening_keeps_data_and_tables(tmp_path):
     second = store.connect(path)  # creating tables again must not fail or wipe them
     assert len(store.news_as_of(second, JAN_1_10AM)) == 1
     second.close()
+
+
+# --- facts_as_of ---
+
+PUBLISHED = JAN_1_10AM
+EXTRACTED = JAN_1_10AM + dt.timedelta(hours=1)
+
+
+def stored_headline(con) -> int:
+    return store.insert_news(con, news(published_at=PUBLISHED))
+
+
+def test_fact_is_invisible_before_its_headline_was_published(con):
+    # Extracted "before" publication can't happen for real, but it shows the
+    # publication check works on its own.
+    news_id = stored_headline(con)
+    store.insert_facts(
+        con, news_id, FACTS, "digest", "abc123", PUBLISHED - dt.timedelta(hours=1)
+    )
+
+    assert store.facts_as_of(con, PUBLISHED - dt.timedelta(seconds=1)) == []
+    assert len(store.facts_as_of(con, PUBLISHED)) == 1
+
+
+def test_fact_is_invisible_before_it_was_extracted(con):
+    news_id = stored_headline(con)
+    store.insert_facts(con, news_id, FACTS, "digest", "abc123", EXTRACTED)
+
+    assert store.facts_as_of(con, EXTRACTED - dt.timedelta(seconds=1)) == []
+    [row] = store.facts_as_of(con, EXTRACTED)
+    assert row["status"] == "ok"
+    assert row["companies"] == ["Apple"]
+    assert row["headline"] == "Apple beats estimates"
+    assert row["published_at"] == PUBLISHED
+
+
+def test_facts_can_be_filtered_by_model_and_prompt(con):
+    news_id = stored_headline(con)
+    store.insert_facts(con, news_id, FACTS, "digest-a", "abc123", EXTRACTED)
+    store.insert_facts(con, news_id, FACTS, "digest-a", "def456", EXTRACTED)
+    store.insert_facts(con, news_id, FACTS, "digest-b", "abc123", EXTRACTED)
+
+    assert len(store.facts_as_of(con, EXTRACTED)) == 3
+    assert len(store.facts_as_of(con, EXTRACTED, model_digest="digest-a")) == 2
+    assert len(store.facts_as_of(con, EXTRACTED, prompt_commit="abc123")) == 2
+    only = store.facts_as_of(
+        con, EXTRACTED, model_digest="digest-b", prompt_commit="abc123"
+    )
+    assert [row["model_digest"] for row in only] == ["digest-b"]
+
+
+def test_rejected_extraction_is_stored_with_its_error(con):
+    news_id = stored_headline(con)
+    store.insert_facts(
+        con,
+        news_id,
+        None,
+        "digest",
+        "abc123",
+        EXTRACTED,
+        error="Company is not in the headline",
+    )
+
+    [row] = store.facts_as_of(con, EXTRACTED)
+    assert row["status"] == "rejected"
+    assert row["error"] == "Company is not in the headline"
+    assert row["event_type"] is None
+    assert row["companies"] is None
+
+
+@pytest.mark.parametrize("facts, error", [(None, None), (FACTS, "both given")])
+def test_insert_facts_needs_facts_or_error(con, facts, error):
+    news_id = stored_headline(con)
+
+    with pytest.raises(ValueError, match="either facts or error"):
+        store.insert_facts(
+            con, news_id, facts, "digest", "abc123", EXTRACTED, error=error
+        )
+
+
+def test_naive_facts_as_of_time_is_rejected(con):
+    with pytest.raises(ValueError, match="no time zone"):
+        store.facts_as_of(con, dt.datetime(2026, 1, 1))
