@@ -1,8 +1,12 @@
 """Axion's local database.
 
-Write with insert_news, insert_facts and insert_prices. Read only with
-news_as_of, facts_as_of and prices_as_of, which hide anything not yet known at
-a given time.
+Write with the insert_* functions. Read only with the *_as_of functions,
+which hide anything not yet known at a given time.
+
+The paper-account tables (orders, order_events, fills, cash_ledger, risk_events,
+runs) only ever get new rows: nothing is updated or deleted. Their times are
+simulated "when it happened" times, used by as_of; recorded_at is the real time
+the row was written, for auditing.
 """
 
 import datetime as dt
@@ -73,6 +77,65 @@ CREATE TABLE IF NOT EXISTS prices (
     available_at TIMESTAMPTZ NOT NULL,
     ingested_at TIMESTAMPTZ NOT NULL,
     UNIQUE (ticker, date, source, available_at)
+);
+
+CREATE SEQUENCE IF NOT EXISTS order_id_seq;
+
+CREATE TABLE IF NOT EXISTS orders (
+    id BIGINT PRIMARY KEY DEFAULT nextval('order_id_seq'),
+    ticker VARCHAR NOT NULL,
+    side VARCHAR NOT NULL CHECK (side IN ('buy', 'sell')),
+    quantity BIGINT NOT NULL CHECK (quantity > 0),
+    decided_at TIMESTAMPTZ NOT NULL,
+    reason VARCHAR NOT NULL,
+    recorded_at TIMESTAMPTZ NOT NULL
+);
+
+-- An order's status changes are new rows here; the latest one counts.
+CREATE TABLE IF NOT EXISTS order_events (
+    order_id BIGINT NOT NULL REFERENCES orders (id),
+    status VARCHAR NOT NULL CHECK (status IN ('pending', 'filled', 'cancelled')),
+    happened_at TIMESTAMPTZ NOT NULL,
+    reason VARCHAR,
+    recorded_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS fills (
+    order_id BIGINT NOT NULL UNIQUE REFERENCES orders (id),
+    ticker VARCHAR NOT NULL,
+    side VARCHAR NOT NULL CHECK (side IN ('buy', 'sell')),
+    quantity BIGINT NOT NULL CHECK (quantity > 0),
+    price DOUBLE NOT NULL,
+    commission DOUBLE NOT NULL,
+    filled_at TIMESTAMPTZ NOT NULL,
+    recorded_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cash_ledger (
+    happened_at TIMESTAMPTZ NOT NULL,
+    amount DOUBLE NOT NULL,
+    kind VARCHAR NOT NULL CHECK (kind IN ('deposit', 'trade', 'commission')),
+    order_id BIGINT REFERENCES orders (id),
+    recorded_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS risk_events (
+    happened_at TIMESTAMPTZ NOT NULL,
+    kind VARCHAR NOT NULL CHECK (kind IN ('rejected', 'cancelled', 'halt', 'resume')),
+    check_name VARCHAR,
+    ticker VARCHAR,
+    side VARCHAR,
+    quantity BIGINT,
+    reason VARCHAR NOT NULL,
+    recorded_at TIMESTAMPTZ NOT NULL
+);
+
+-- One row per run_day, so a date can't be run twice or out of order.
+CREATE TABLE IF NOT EXISTS runs (
+    run_date DATE NOT NULL UNIQUE,
+    decided_at TIMESTAMPTZ NOT NULL,
+    equity DOUBLE NOT NULL,
+    recorded_at TIMESTAMPTZ NOT NULL
 );
 """
 
@@ -279,4 +342,185 @@ def prices_as_of(con: duckdb.DuckDBPyConnection, t: dt.datetime) -> list[dict]:
             """,
             [t],
         )
+    )
+
+
+# --- paper account: writes ---
+
+
+def insert_row(con: duckdb.DuckDBPyConnection, table: str, row: dict) -> None:
+    """Add one row. Table and column names come from this file only."""
+    for value in row.values():
+        if isinstance(value, dt.datetime):
+            require_aware(value)
+    placeholders = ", ".join("?" for _ in row)
+    con.execute(
+        f"INSERT INTO {table} ({', '.join(row)}) VALUES ({placeholders})",
+        list(row.values()),
+    )
+
+
+def insert_order(
+    con, ticker: str, side: str, quantity: int, decided_at, reason: str, now
+) -> int:
+    """Store a new order, marked pending from its decision time. Return its id."""
+    require_aware(decided_at)
+    require_aware(now)
+    (order_id,) = con.execute(
+        "INSERT INTO orders (ticker, side, quantity, decided_at, reason, recorded_at) "
+        "VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+        [ticker, side, quantity, decided_at, reason, now],
+    ).fetchone()
+    insert_order_event(con, order_id, "pending", decided_at, None, now)
+    return order_id
+
+
+def insert_order_event(
+    con, order_id: int, status: str, happened_at, reason: str | None, now
+) -> None:
+    insert_row(
+        con,
+        "order_events",
+        {
+            "order_id": order_id,
+            "status": status,
+            "happened_at": happened_at,
+            "reason": reason,
+            "recorded_at": now,
+        },
+    )
+
+
+def insert_fill(con, order: dict, price: float, commission: float, filled_at, now):
+    insert_row(
+        con,
+        "fills",
+        {
+            "order_id": order["id"],
+            "ticker": order["ticker"],
+            "side": order["side"],
+            "quantity": order["quantity"],
+            "price": price,
+            "commission": commission,
+            "filled_at": filled_at,
+            "recorded_at": now,
+        },
+    )
+
+
+def insert_cash(con, happened_at, amount: float, kind: str, order_id, now) -> None:
+    insert_row(
+        con,
+        "cash_ledger",
+        {
+            "happened_at": happened_at,
+            "amount": amount,
+            "kind": kind,
+            "order_id": order_id,
+            "recorded_at": now,
+        },
+    )
+
+
+def insert_risk_event(
+    con,
+    happened_at,
+    kind: str,
+    reason: str,
+    now,
+    check_name: str | None = None,
+    ticker: str | None = None,
+    side: str | None = None,
+    quantity: int | None = None,
+) -> None:
+    insert_row(
+        con,
+        "risk_events",
+        {
+            "happened_at": happened_at,
+            "kind": kind,
+            "check_name": check_name,
+            "ticker": ticker,
+            "side": side,
+            "quantity": quantity,
+            "reason": reason,
+            "recorded_at": now,
+        },
+    )
+
+
+def insert_run(con, run_date: dt.date, decided_at, equity: float, now) -> None:
+    insert_row(
+        con,
+        "runs",
+        {
+            "run_date": run_date,
+            "decided_at": decided_at,
+            "equity": equity,
+            "recorded_at": now,
+        },
+    )
+
+
+# --- paper account: reads ---
+
+
+def orders_as_of(con: duckdb.DuckDBPyConnection, t: dt.datetime) -> list[dict]:
+    """Orders decided by t, each with its latest status as of t."""
+    require_aware(t)
+    return fetch_dicts(
+        con.execute(
+            """
+            SELECT o.*, e.status, e.happened_at AS status_at,
+                   e.reason AS status_reason
+            FROM orders o JOIN order_events e ON e.order_id = o.id
+            WHERE o.decided_at <= ? AND e.happened_at <= ?
+            QUALIFY row_number() OVER (
+                PARTITION BY o.id ORDER BY e.happened_at DESC, e.recorded_at DESC
+            ) = 1
+            ORDER BY o.id
+            """,
+            [t, t],
+        )
+    )
+
+
+def fills_as_of(con: duckdb.DuckDBPyConnection, t: dt.datetime) -> list[dict]:
+    """Fills that happened by t."""
+    require_aware(t)
+    return fetch_dicts(
+        con.execute(
+            "SELECT * FROM fills WHERE filled_at <= ? ORDER BY filled_at, order_id",
+            [t],
+        )
+    )
+
+
+def cash_as_of(con: duckdb.DuckDBPyConnection, t: dt.datetime) -> list[dict]:
+    """Cash movements that happened by t."""
+    require_aware(t)
+    return fetch_dicts(
+        con.execute(
+            "SELECT * FROM cash_ledger WHERE happened_at <= ? ORDER BY happened_at",
+            [t],
+        )
+    )
+
+
+def risk_events_as_of(con: duckdb.DuckDBPyConnection, t: dt.datetime) -> list[dict]:
+    """Rejections, cancellations, halts and resumes that happened by t."""
+    require_aware(t)
+    return fetch_dicts(
+        con.execute(
+            "SELECT * FROM risk_events WHERE happened_at <= ? ORDER BY happened_at",
+            [t],
+        )
+    )
+
+
+def runs_as_of(con: duckdb.DuckDBPyConnection, t: dt.datetime) -> list[dict]:
+    """run_day runs decided by t, oldest first."""
+    require_aware(t)
+    return fetch_dicts(
+        con.execute("SELECT * FROM runs WHERE decided_at <= ? ORDER BY run_date", [t])
     )

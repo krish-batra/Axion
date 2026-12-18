@@ -33,6 +33,9 @@ Never break these. If a request seems to need it, stop and ask first.
    are loaded with `pydantic-settings`. Never hardcode, print, or log them.
 5. **Timestamps and source on everything.** Every stored record keeps source,
    event timestamp, publication timestamp, and ingestion timestamp.
+6. **Only the user resumes trading.** Claude never runs `axion.kill --resume`,
+   and never deletes or edits `data/HALT`. Halting with `axion.kill` is always
+   allowed.
 
 ## Environment
 

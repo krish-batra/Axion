@@ -1,0 +1,130 @@
+"""A simulated paper account kept in the local database. No real broker.
+
+Orders fill at the open of the first trading day after they were decided, so
+an order can never use a price from the bar it was decided on. Positions and
+cash are worked out from the fills and the cash ledger, never stored twice.
+"""
+
+import datetime as dt
+
+from axion import store
+from axion.risk import PaperConfig
+
+MARKET_OPEN = dt.time(9, 30)
+
+
+def open_account(con, starting_cash: float, at: dt.datetime, now: dt.datetime):
+    store.insert_cash(con, at, starting_cash, "deposit", None, now)
+
+
+def has_account(con, t: dt.datetime) -> bool:
+    return any(row["kind"] == "deposit" for row in store.cash_as_of(con, t))
+
+
+def cash(con, t: dt.datetime) -> float:
+    return sum(row["amount"] for row in store.cash_as_of(con, t))
+
+
+def positions(con, t: dt.datetime) -> dict[str, int]:
+    """Shares held per ticker at time t, from the fills."""
+    held: dict[str, int] = {}
+    for fill in store.fills_as_of(con, t):
+        change = fill["quantity"] if fill["side"] == "buy" else -fill["quantity"]
+        held[fill["ticker"]] = held.get(fill["ticker"], 0) + change
+    return {ticker: shares for ticker, shares in held.items() if shares != 0}
+
+
+def latest_closes(con, t: dt.datetime) -> dict[str, float]:
+    """The most recent close known at t, per ticker."""
+    closes: dict[str, tuple[dt.date, float]] = {}
+    for bar in store.prices_as_of(con, t):
+        if bar["ticker"] not in closes or bar["date"] > closes[bar["ticker"]][0]:
+            closes[bar["ticker"]] = (bar["date"], bar["close"])
+    return {ticker: close for ticker, (_, close) in closes.items()}
+
+
+def equity(con, t: dt.datetime) -> float:
+    """Cash plus the value of all shares at the latest close."""
+    closes = latest_closes(con, t)
+    held = positions(con, t)
+    missing = [ticker for ticker in held if ticker not in closes]
+    if missing:
+        raise ValueError(f"No price known at {t} for held tickers: {missing}")
+    return cash(con, t) + sum(
+        shares * closes[ticker] for ticker, shares in held.items()
+    )
+
+
+def place_order(con, ticker, side, quantity, decided_at, reason, now) -> int:
+    return store.insert_order(con, ticker, side, quantity, decided_at, reason, now)
+
+
+def fill_pending(
+    con, config: PaperConfig, t: dt.datetime, now: dt.datetime, halted: bool
+) -> list[str]:
+    """Fill or cancel pending orders using what is known at t. Return notes."""
+    notes = []
+    bars = store.prices_as_of(con, t)
+    for order in store.orders_as_of(con, t):
+        if order["status"] != "pending":
+            continue
+        label = f"{order['side']} {order['quantity']} {order['ticker']}"
+        if halted:
+            cancel(con, order, t, now, "Trading halted by the kill switch")
+            notes.append(f"Cancelled {label}: trading is halted")
+            continue
+        # The next bar strictly after the decision day, if it's known yet.
+        decided_day = order["decided_at"].astimezone(store.MARKET_TIMEZONE).date()
+        later = [
+            bar
+            for bar in bars
+            if bar["ticker"] == order["ticker"] and bar["date"] > decided_day
+        ]
+        if not later:
+            notes.append(f"Still pending {label}: next open not known yet")
+            continue
+        bar = min(later, key=lambda bar: bar["date"])
+        slippage = config.slippage_bps / 10_000
+        # Slippage always works against us: buys cost more, sells get less.
+        price = bar["open"] * (1 + slippage if order["side"] == "buy" else 1 - slippage)
+        filled_at = dt.datetime.combine(
+            bar["date"], MARKET_OPEN, tzinfo=store.MARKET_TIMEZONE
+        ).astimezone(dt.UTC)
+        commission = config.commission_per_order
+        value = price * order["quantity"]
+
+        if order["side"] == "buy" and value + commission > cash(con, filled_at):
+            cancel(con, order, t, now, "Not enough cash at the fill price")
+            notes.append(f"Cancelled {label}: not enough cash at ${price:.2f}")
+            continue
+        if order["side"] == "sell" and order["quantity"] > positions(
+            con, filled_at
+        ).get(order["ticker"], 0):
+            cancel(con, order, t, now, "Not enough shares to sell")
+            notes.append(f"Cancelled {label}: not enough shares")
+            continue
+
+        store.insert_fill(con, order, price, commission, filled_at, now)
+        amount = -value if order["side"] == "buy" else value
+        store.insert_cash(con, filled_at, amount, "trade", order["id"], now)
+        if commission:
+            store.insert_cash(
+                con, filled_at, -commission, "commission", order["id"], now
+            )
+        store.insert_order_event(con, order["id"], "filled", filled_at, None, now)
+        notes.append(f"Filled {label} at ${price:.2f} on {bar['date']}")
+    return notes
+
+
+def cancel(con, order: dict, t, now, reason: str) -> None:
+    store.insert_order_event(con, order["id"], "cancelled", t, reason, now)
+    store.insert_risk_event(
+        con,
+        t,
+        "cancelled",
+        reason,
+        now,
+        ticker=order["ticker"],
+        side=order["side"],
+        quantity=order["quantity"],
+    )

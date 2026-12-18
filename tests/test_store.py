@@ -325,3 +325,53 @@ def test_insert_facts_needs_facts_or_error(con, facts, error):
 def test_naive_facts_as_of_time_is_rejected(con):
     with pytest.raises(ValueError, match="no time zone"):
         store.facts_as_of(con, dt.datetime(2026, 1, 1))
+
+
+# --- paper-account readers: nothing from after t ---
+
+T = JAN_1_10AM
+BEFORE, AFTER = T - dt.timedelta(seconds=1), T + dt.timedelta(seconds=1)
+
+
+def test_orders_as_of_hides_later_orders_and_later_status(con):
+    order_id = store.insert_order(con, "AAPL", "buy", 10, T, "test", T)
+    store.insert_order_event(con, order_id, "filled", AFTER, None, AFTER)
+
+    assert store.orders_as_of(con, BEFORE) == []
+    assert store.orders_as_of(con, T)[0]["status"] == "pending"
+    assert store.orders_as_of(con, AFTER)[0]["status"] == "filled"
+
+
+def test_fills_as_of_hides_later_fills(con):
+    order_id = store.insert_order(con, "AAPL", "buy", 10, BEFORE, "test", BEFORE)
+    order = {"id": order_id, "ticker": "AAPL", "side": "buy", "quantity": 10}
+    store.insert_fill(con, order, 100.0, 0.0, T, T)
+
+    assert store.fills_as_of(con, BEFORE) == []
+    assert len(store.fills_as_of(con, T)) == 1
+
+
+def test_cash_as_of_hides_later_movements(con):
+    store.insert_cash(con, T, 100.0, "deposit", None, T)
+
+    assert store.cash_as_of(con, BEFORE) == []
+    assert store.cash_as_of(con, T)[0]["amount"] == 100.0
+
+
+def test_risk_events_as_of_hides_later_events(con):
+    store.insert_risk_event(con, T, "halt", "test", T)
+
+    assert store.risk_events_as_of(con, BEFORE) == []
+    assert len(store.risk_events_as_of(con, T)) == 1
+
+
+def test_runs_as_of_hides_later_runs(con):
+    store.insert_run(con, dt.date(2026, 1, 1), T, 100_000.0, T)
+
+    assert store.runs_as_of(con, BEFORE) == []
+    assert store.runs_as_of(con, T)[0]["equity"] == 100_000.0
+
+
+def test_paper_tables_reject_naive_times(con):
+    with pytest.raises(ValueError, match="no time zone"):
+        store.insert_cash(con, dt.datetime(2026, 1, 1), 1.0, "deposit", None, T)

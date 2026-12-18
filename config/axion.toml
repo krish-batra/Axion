@@ -1,0 +1,14 @@
+# Axion settings you can edit. Tracked in git, so every change is on record.
+# If this file is missing or invalid, every order is rejected.
+
+[paper]
+starting_cash = 100000        # USD, deposited when the account opens
+commission_per_order = 0.0    # USD; Alpaca charges none on US stocks
+slippage_bps = 5              # fill this many hundredths of a percent worse than the open
+
+[risk]
+allowlist = ["AAPL", "MSFT", "NVDA"]  # the only tickers that may be traded
+max_position_pct = 10         # largest position, as % of equity
+max_open_positions = 5        # most tickers held at once
+daily_loss_limit_pct = 2      # block new buys after equity falls this much since the last run
+order_size_pct = 5            # size of a new buy, as % of equity
