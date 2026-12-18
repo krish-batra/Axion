@@ -1,0 +1,113 @@
+{
+  "timestamp": "20261218T063119Z",
+  "git_commit": "dbd2ea8f0b1f75a76c8d12595ebd1522d91541c9",
+  "uncommitted_changes": false,
+  "source": "alpaca:sip:all@2026-12-18",
+  "universe_source": "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies",
+  "universe_as_of": "2026-12-18",
+  "survivorship_note": "SURVIVORSHIP-BIASED: universe = S&P 500 members as of 2026-12-18",
+  "start": "2017-01-03",
+  "end": "2026-12-17",
+  "trading_days": 2504,
+  "sharpe_risk_free": 0,
+  "config": {
+    "paper": {
+      "starting_cash": 100000.0,
+      "commission_per_order": 0.0,
+      "slippage_bps": 5.0
+    },
+    "limits": {
+      "max_position_pct": 100.0,
+      "max_open_positions": 25,
+      "daily_loss_limit_pct": null
+    }
+  },
+  "spy_actual_return": 2.701905696431338,
+  "benchmark_tracking_difference": -0.0310978686313379,
+  "strategies": [
+    {
+      "strategy": "buy_and_hold_spy",
+      "survivorship_biased": false,
+      "start_equity": 100000.0,
+      "end_equity": 367080.78,
+      "total_return": 2.6708078278,
+      "annualized_return": 0.13988159795558186,
+      "yearly_returns": {
+        "2017": 0.20390422780000006,
+        "2018": -0.04927891989250133,
+        "2019": 0.3091687675780934,
+        "2020": 0.18353711234814307,
+        "2021": 0.28473651807711353,
+        "2022": -0.18110347451883568,
+        "2023": 0.2606211497490931,
+        "2024": 0.24801879548788852,
+        "2025": 0.17672627232038796,
+        "2026": 0.06271009729551125
+      },
+      "max_drawdown": -0.336245496407924,
+      "sharpe": 0.8211354191950582,
+      "trades": 1,
+      "commission": 0.0,
+      "slippage": 49.58,
+      "costs": 49.58,
+      "orders_rejected": 0,
+      "orders_cancelled": 0
+    },
+    {
+      "strategy": "trend",
+      "survivorship_biased": false,
+      "start_equity": 100000.0,
+      "end_equity": 243989.36,
+      "total_return": 1.4398936142500052,
+      "annualized_return": 0.09395683360170626,
+      "yearly_returns": {
+        "2017": 0.20390422780000006,
+        "2018": -0.05035992573162684,
+        "2019": 0.14374319939352986,
+        "2020": 0.06842637405930474,
+        "2021": 0.28576044725594785,
+        "2022": -0.13446185645084674,
+        "2023": 0.12458184564090935,
+        "2024": 0.24875825193991408,
+        "2025": 0.10577393593970275,
+        "2026": 0.01056611224810955
+      },
+      "max_drawdown": -0.19414272607777583,
+      "sharpe": 0.8032881211199296,
+      "trades": 54,
+      "commission": 0.0,
+      "slippage": 4095.79,
+      "costs": 4095.79,
+      "orders_rejected": 0,
+      "orders_cancelled": 1
+    },
+    {
+      "strategy": "momentum",
+      "survivorship_biased": true,
+      "start_equity": 100000.0,
+      "end_equity": 2390917.93,
+      "total_return": 22.909179297029517,
+      "annualized_return": 0.3765524613372291,
+      "yearly_returns": {
+        "2017": 0.30210237253200045,
+        "2018": 0.05597266217192898,
+        "2019": 0.4021687301630228,
+        "2020": 0.6044775692655753,
+        "2021": 0.17937616036696968,
+        "2022": 0.16674079264473196,
+        "2023": 0.34554849500475004,
+        "2024": 0.8746117828465265,
+        "2025": 0.5927019453341895,
+        "2026": 0.3981732891156078
+      },
+      "max_drawdown": -0.45857748818496624,
+      "sharpe": 1.1195095854857142,
+      "trades": 2961,
+      "commission": 0.0,
+      "slippage": 19705.86,
+      "costs": 19705.86,
+      "orders_rejected": 0,
+      "orders_cancelled": 0
+    }
+  ]
+}
