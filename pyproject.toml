@@ -25,3 +25,7 @@ dev = [
     "pytest>=9.2.0",
     "ruff>=0.17.7",
 ]
+
+[tool.uv]
+# Use the python.org install: Windows Smart App Control blocks uv's own Python.
+python-preference = "system"
