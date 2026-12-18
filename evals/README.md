@@ -28,16 +28,32 @@ Don't put headlines we already used while writing the prompt in `test`.
 The last four columns are not scored. They are there because `CLAUDE.md` requires
 them on every stored record.
 
-Categories for `event_type`:
+Categories for `event_type`, each with an invented example:
 
-- `monetary_policy`: central bank decisions, such as interest rates
-- `earnings`: company results
-- `corporate_action`: mergers, acquisitions, buybacks, and stock splits,
-  including rumored ones
-- `commodities`: price or supply of oil, gas, metals, or crops, whatever the cause
-- `geopolitical`: wars, sanctions, elections, and relations between countries
-- `macro_data`: economic statistics, such as inflation or jobs
-- `other`: court cases, fines, regulation, and anything else
+Label what happened, not who it's about. "Regulators fine Acme $50 million" is
+`legal_regulatory`, even though it's about a company, and "Acme's cloud service
+goes down" is `product`, not `other`.
+
+- `monetary_policy`: central bank decisions, such as interest rates.
+  "Bank of Canada holds rates at 3%"
+- `earnings`: company results and forecasts of them.
+  "Acme's quarterly profit doubles"
+- `corporate_action`: mergers, acquisitions, buybacks, and stock splits only,
+  including rumored ones. "Acme to buy rival Globex for $2 billion"
+- `product`: product launches, updates, recalls, and outages.
+  "Acme's cloud service goes down for six hours"
+- `partnership`: deals and collaborations between companies that are not a
+  merger or acquisition. "Acme and Initech team up on battery research"
+- `legal_regulatory`: lawsuits, fines, investigations, regulators, laws, and
+  export rules. "Regulators fine Acme $50 million over data leak"
+- `commodities`: price or supply of oil, gas, metals, or crops, whatever the
+  cause. "Copper hits two-year high on mine strike"
+- `geopolitical`: wars, sanctions, elections, and relations between countries.
+  "Brazil and Argentina sign trade pact"
+- `macro_data`: economic statistics, such as inflation or jobs.
+  "German factory orders fall 3% in October"
+- `other`: anything else, such as stock moves, strategy changes, or management
+  changes. "Acme shares jump 8% in heavy trading"
 
 In Excel, save as "CSV UTF-8 (Comma delimited)".
 
